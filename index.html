@@ -1,0 +1,3461 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#03050a">
+<title>MusicViz OLED — 음악 비주얼라이저</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MusicViz">
+<meta name="application-name" content="MusicViz">
+<meta name="description" content="OLED 감성 음악 비주얼라이저 — 15가지 WebGL2 이펙트 (사이키 레이저·미러볼·스트로브 클럽 조명 포함), 5가지 팔레트, 파일·마이크·화면/탭 소리에 반응하는 오프라인 지원 PWA">
+<style>
+:root{
+  --c0:#00f5ff; --c1:#7c3aed; --c2:#ff2ea6;
+  --ink:#e9eefb; --mute:#8d98b3;
+  /* 밝은 영상(유튜브 뮤직비디오 등) 위에서도 HUD가 읽히도록 짙게 깔리는 프로스트 글라스 */
+  --glass:rgba(4,7,16,.72);
+  --glass-dim:rgba(4,7,16,.56);
+  --glass-brd:rgba(255,255,255,.1);
+  /* 노치·홈 인디케이터 안전 영역 */
+  --sat:env(safe-area-inset-top, 0px);
+  --sab:env(safe-area-inset-bottom, 0px);
+  --sal:env(safe-area-inset-left, 0px);
+  --sar:env(safe-area-inset-right, 0px);
+}
+*{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+html,body{margin:0; height:100%; background:#03050a; overflow:hidden; overscroll-behavior:none;}
+body{
+  font-family:'Pretendard','Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',system-ui,-apple-system,sans-serif;
+  color:var(--ink);
+  -webkit-font-smoothing:antialiased;
+  user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+}
+button{font-family:inherit; cursor:pointer;}
+input[type=range]{cursor:pointer;}
+
+#stage{position:fixed; inset:0; overflow:hidden; background:#03050a; touch-action:pan-y;}
+#video{
+  position:absolute; inset:0; width:100%; height:100%; object-fit:contain;
+  background:#000; opacity:0; transition:opacity .45s ease; z-index:0;
+}
+.view-video.has-video #video{opacity:1;}
+/* 영상 비율/맞춤 — ① 원본(contain) ② 채우기(cover) ③ 쇼츠 확대(가운데 세로 9:16만 크게) */
+#stage.fit-cover #video{object-fit:cover;}
+#stage.fit-shorts #video{background:transparent; transform-origin:50% 50%; will-change:transform;
+  transition:opacity .45s ease, transform .24s ease-out, clip-path .24s ease-out, -webkit-clip-path .24s ease-out;}
+
+#backdrop{position:absolute; inset:0; z-index:1; overflow:hidden; background:#03050a; opacity:0; transition:opacity .45s ease;}
+.view-video.no-video #backdrop{opacity:1;}
+#backdrop i{position:absolute; display:block; border-radius:50%; filter:blur(90px); will-change:transform,opacity;}
+#backdrop .b1{width:62vw; height:62vw; left:-14vw; top:-22vw; background:radial-gradient(circle at 50% 50%, var(--c0), transparent 62%); opacity:.34; transform-origin:50% 50%;}
+#backdrop .b2{width:58vw; height:58vw; right:-14vw; bottom:-24vw; background:radial-gradient(circle at 50% 50%, var(--c1), transparent 62%); opacity:.38; transform-origin:50% 50%;}
+#backdrop .b3{width:44vw; height:44vw; left:34vw; top:22vh; background:radial-gradient(circle at 50% 50%, var(--c2), transparent 62%); opacity:.20; transform-origin:50% 50%;}
+
+#gl{position:absolute; inset:0; width:100%; height:100%; display:block; z-index:2;}
+
+/* ───────── standby (idle: no audio yet, demo OFF) ───────── */
+#standby{
+  position:absolute; inset:0; z-index:4; pointer-events:none;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px;
+  padding:0 calc(16px + var(--sal)) 0 calc(16px + var(--sar)); opacity:0; transition:opacity .6s ease;
+}
+#stage.is-idle #standby{opacity:1;}
+#stage.is-idle.ui-hidden #standby{opacity:0;}
+#standby .horizon{
+  width:min(56vw,620px); height:2px; border-radius:999px;
+  background:linear-gradient(90deg, transparent, var(--c0) 20%, var(--c1) 50%, var(--c2) 80%, transparent);
+  box-shadow:0 0 22px color-mix(in srgb, var(--c1) 70%, transparent), 0 0 64px color-mix(in srgb, var(--c0) 45%, transparent);
+  opacity:.7; animation:restGlow 3.8s ease-in-out infinite;
+}
+@keyframes restGlow{0%,100%{opacity:.38; transform:scaleX(.82);} 50%{opacity:.9; transform:scaleX(1);}}
+.standbyPill{
+  display:inline-flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:9px;
+  max-width:min(92vw,680px); padding:8px 17px 8px 14px; border-radius:999px;
+  font-size:12.5px; font-weight:600; line-height:1.5; color:#cfd7ea; letter-spacing:.01em; text-align:center;
+  background:rgba(12,16,28,.62); border:1px solid rgba(255,255,255,.1);
+  -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+}
+.standbyPill i{width:7px; height:7px; border-radius:50%; flex:none; background:var(--c0); box-shadow:0 0 10px var(--c0); animation:livepulse 2.4s ease-in-out infinite;}
+.standbyPill b{color:#fff; font-weight:700;}
+#stage.is-idle .live{opacity:.4;}
+#stage.is-idle .live i{animation:none; background:#8d98b3; box-shadow:none;}
+
+#fade{position:absolute; inset:0; z-index:5; background:#03050a; opacity:0; pointer-events:none; transition:opacity .34s ease;}
+#fade.on{opacity:1;}
+/* 스와이프 이펙트 전환: 짧고 부드러운 페이드 펄스 (전환을 자연스럽게 감싸고 입력은 막지 않는다) */
+#fade.swipe{animation:swipeFlash .34s ease-out;}
+@keyframes swipeFlash{0%{opacity:.62;} 100%{opacity:0;}}
+
+#hud{
+  position:absolute; inset:0; z-index:10; pointer-events:none;
+  display:flex; flex-direction:column; justify-content:space-between;
+  padding:calc(16px + var(--sat)) calc(20px + var(--sar)) calc(16px + var(--sab)) calc(20px + var(--sal));
+  transition:opacity .55s ease;
+}
+/* 대기 중엔 글래스만 살짝 옅게(0.56) — 예전처럼 HUD 전체를 흐리게(.24) 만들지 않아 밝은 영상 위에서도 읽힌다 */
+#hud.dim{opacity:1;}
+#hud.dim .glass{
+  background:linear-gradient(180deg, rgba(8,12,24,.64), var(--glass-dim) 46%, rgba(4,7,16,.6));
+}
+#hud.dim .modeSwitch button, #hud.dim .src{color:#c6cfe3;}
+#hud.hidden{opacity:0;}
+#hud.hidden *{pointer-events:none !important;}
+#hud > *{pointer-events:auto;}
+
+.glass{
+  background:linear-gradient(180deg, rgba(10,15,30,.78), var(--glass) 46%, rgba(4,7,16,.76));
+  -webkit-backdrop-filter:blur(24px) saturate(140%);
+  backdrop-filter:blur(24px) saturate(140%);
+  border:1px solid var(--glass-brd);
+  box-shadow:0 14px 44px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.08);
+  transition:background .45s ease;
+}
+
+/* ───────── top bar ───────── */
+.topbar{
+  width:100%; max-width:1320px; margin:0 auto;
+  display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap;
+  padding:8px 12px; border-radius:18px;
+}
+.brand{display:flex; align-items:center; gap:10px; margin-right:4px; min-width:0; flex:0 0 auto;}
+.logo{
+  width:11px; height:11px; border-radius:50%;
+  background:linear-gradient(135deg, var(--c0), var(--c1) 55%, var(--c2));
+  box-shadow:0 0 14px var(--c1), 0 0 4px var(--c0);
+}
+.title{font-size:12.5px; font-weight:800; letter-spacing:.2em; color:#f0f4ff; white-space:nowrap;}
+.live{
+  display:inline-flex; align-items:center; gap:6px;
+  font-size:10px; font-weight:800; letter-spacing:.14em; color:#ffd9e2;
+  padding:3px 8px 3px 7px; border-radius:999px;
+  background:rgba(255,59,107,.13); border:1px solid rgba(255,59,107,.38);
+}
+.live i{width:6px; height:6px; border-radius:50%; background:#ff3b6b; box-shadow:0 0 8px #ff3b6b; animation:livepulse 1.6s ease-in-out infinite;}
+@keyframes livepulse{0%,100%{opacity:1; transform:scale(1);} 50%{opacity:.45; transform:scale(.8);}}
+
+.modeSwitch{
+  display:flex; gap:2px; padding:3px; border-radius:999px; flex:none;
+  background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08);
+}
+.modeSwitch button{
+  border:0; background:transparent; color:#aab4cb; font-size:12.5px; font-weight:700;
+  padding:6px 14px; border-radius:999px; white-space:nowrap; transition:all .22s ease;
+}
+.modeSwitch button:hover{color:#fff;}
+.modeSwitch button.on{
+  color:#05070c;
+  background:linear-gradient(135deg, var(--c0), var(--c1) 60%, var(--c2));
+  box-shadow:0 0 18px color-mix(in srgb, var(--c1) 60%, transparent), inset 0 1px 0 rgba(255,255,255,.35);
+}
+
+/* 비율/맞춤 순환 버튼 (원본 → 채우기 → 쇼츠 확대) */
+.fitBtn{
+  flex:none; display:inline-flex; align-items:center; gap:5px;
+  border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.05); color:#cfd7ea;
+  font-size:12.5px; font-weight:700; padding:6px 11px 6px 9px; border-radius:999px; white-space:nowrap;
+  transition:all .2s ease;
+}
+.fitBtn svg{display:block; flex:none; opacity:.85;}
+.fitBtn:hover{color:#fff; background:rgba(255,255,255,.1);}
+.fitBtn.on{
+  color:#fff; border-color:color-mix(in srgb, var(--c1) 72%, white 12%);
+  background:linear-gradient(135deg, color-mix(in srgb, var(--c0) 26%, transparent), color-mix(in srgb, var(--c1) 32%, transparent));
+  box-shadow:0 0 16px color-mix(in srgb, var(--c1) 42%, transparent);
+}
+.fitBtn.on svg{opacity:1; color:var(--c0); filter:drop-shadow(0 0 5px var(--c0));}
+.fitBtn:disabled{opacity:.38; pointer-events:none;}
+
+.sources{display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-wrap:wrap; margin-left:auto; flex:0 1 auto; min-width:0;}
+.src{
+  border:1px solid rgba(255,255,255,.09); background:rgba(255,255,255,.045); color:#c3cce0;
+  font-size:12px; font-weight:600; padding:6px 11px; border-radius:999px; white-space:nowrap; flex:none;
+  transition:all .2s ease;
+}
+.src:hover{color:#fff; background:rgba(255,255,255,.09);}
+.src.on{
+  color:#fff; border-color:color-mix(in srgb, var(--c1) 70%, white 10%);
+  background:linear-gradient(135deg, color-mix(in srgb, var(--c0) 26%, transparent), color-mix(in srgb, var(--c1) 30%, transparent));
+  box-shadow:0 0 16px color-mix(in srgb, var(--c1) 45%, transparent), inset 0 0 10px color-mix(in srgb, var(--c0) 16%, transparent);
+}
+.iconbtn{
+  width:34px; height:34px; border-radius:12px; border:1px solid rgba(255,255,255,.1);
+  background:rgba(255,255,255,.05); color:#cfd7ea; font-weight:800; font-size:12.5px;
+  transition:all .2s ease; flex:none;
+}
+.iconbtn:hover{color:#fff; border-color:var(--c1); box-shadow:0 0 14px color-mix(in srgb, var(--c1) 45%, transparent);}
+
+/* PWA 설치 / 홈 화면에 추가 버튼 (설치 가능할 때만 나타남) */
+.installBtn{
+  flex:none; display:inline-flex; align-items:center; gap:6px;
+  border:1px solid color-mix(in srgb, var(--c0) 58%, white 12%);
+  background:linear-gradient(135deg, color-mix(in srgb, var(--c0) 26%, transparent), color-mix(in srgb, var(--c1) 36%, transparent) 58%, color-mix(in srgb, var(--c2) 28%, transparent));
+  color:#fff; font-size:12.5px; font-weight:700; padding:6px 13px 6px 10px; border-radius:999px; white-space:nowrap;
+  box-shadow:0 0 18px color-mix(in srgb, var(--c1) 45%, transparent), inset 0 1px 0 rgba(255,255,255,.2);
+  transition:all .2s ease;
+}
+.installBtn svg{display:block; flex:none; filter:drop-shadow(0 0 5px var(--c0));}
+.installBtn:hover{box-shadow:0 0 24px color-mix(in srgb, var(--c1) 62%, transparent), inset 0 1px 0 rgba(255,255,255,.25); transform:translateY(-1px);}
+.installBtn:active{transform:scale(.96);}
+.installBtn[hidden]{display:none;}
+
+/* ───────── bottom dock ───────── */
+.dock{
+  width:100%; max-width:1320px; margin:0 auto;
+  border-radius:22px; padding:9px 12px 10px;
+  display:flex; flex-direction:column; gap:8px;
+}
+.fxRow{display:flex; align-items:center; gap:8px; min-width:0;}
+.fxStrip{
+  flex:1 1 auto; min-width:0; display:flex; gap:6px; overflow-x:auto; overflow-y:hidden;
+  padding:2px 14px 3px 2px; scrollbar-width:none; scroll-behavior:smooth; touch-action:pan-x;
+}
+.fxStrip::-webkit-scrollbar{display:none;}
+.fx{
+  flex:none; display:inline-flex; align-items:center; gap:7px;
+  border:1px solid rgba(255,255,255,.08); background:rgba(255,255,255,.045); color:#b9c3da;
+  font-size:12.5px; font-weight:650; padding:7px 13px 7px 10px; border-radius:999px; white-space:nowrap;
+  transition:color .2s ease, background .25s ease, border-color .25s ease, box-shadow .25s ease, transform .15s ease;
+}
+.fx i{font-style:normal; font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace; font-size:10.5px; font-weight:700; opacity:.55; letter-spacing:.02em;}
+.fx:hover{color:#fff; background:rgba(255,255,255,.09);}
+.fx:active{transform:scale(.96);}
+.fx.on{
+  color:#fff; border-color:color-mix(in srgb, var(--c1) 72%, white 12%);
+  background:linear-gradient(135deg, color-mix(in srgb, var(--c0) 30%, transparent), color-mix(in srgb, var(--c1) 34%, transparent) 55%, color-mix(in srgb, var(--c2) 30%, transparent));
+  box-shadow:0 0 20px color-mix(in srgb, var(--c1) 50%, transparent), inset 0 0 12px color-mix(in srgb, var(--c0) 18%, transparent);
+}
+.fx.on i{opacity:.95; color:var(--c0); text-shadow:0 0 8px var(--c0);}
+.autoBtn{
+  flex:none; display:inline-flex; align-items:center; gap:6px;
+  border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.05); color:#c3cce0;
+  font-size:12.5px; font-weight:700; padding:7px 13px; border-radius:999px; white-space:nowrap;
+  transition:all .22s ease;
+}
+.autoBtn .spin{display:inline-block; font-size:14px; line-height:1;}
+.autoBtn:hover{color:#fff;}
+.autoBtn.on{
+  color:#fff; border-color:color-mix(in srgb, var(--c1) 75%, white 12%);
+  background:linear-gradient(135deg, color-mix(in srgb, var(--c0) 28%, transparent), color-mix(in srgb, var(--c1) 34%, transparent));
+  box-shadow:0 0 18px color-mix(in srgb, var(--c1) 50%, transparent);
+}
+.autoBtn.on .spin{animation:rot 2.2s linear infinite;}
+@keyframes rot{to{transform:rotate(360deg);}}
+
+.ctlRow{display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:0 4px; min-height:30px;}
+.palRow{display:flex; align-items:center; gap:8px; padding-right:2px;}
+.pal{
+  width:26px; height:26px; padding:0; border-radius:50%; border:0; background:transparent;
+  display:grid; place-items:center; transition:transform .18s ease; flex:none;
+}
+.pal i{display:block; width:20px; height:20px; border-radius:50%; box-shadow:inset 0 0 0 1px rgba(255,255,255,.25), 0 2px 8px rgba(0,0,0,.5);}
+.pal:hover{transform:scale(1.12);}
+.pal.on{box-shadow:0 0 0 1.5px rgba(255,255,255,.85), 0 0 14px var(--c1);}
+.pal.on i{width:21px; height:21px;}
+.divider{width:1px; height:22px; background:rgba(255,255,255,.11); flex:none;}
+
+.sld{display:flex; align-items:center; gap:8px; font-size:12px; color:#aab4cb; font-weight:600; white-space:nowrap;}
+.sld em{font-style:normal; font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace; font-size:11px; color:#e4eaf8; min-width:40px;}
+.sld.disabled{opacity:.32; pointer-events:none;}
+input[type=range]{
+  -webkit-appearance:none; appearance:none; height:18px; background:transparent; margin:0;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:4px; border-radius:999px;
+  background:linear-gradient(90deg, var(--c0), var(--c1) 55%, var(--c2));
+  opacity:.85;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; appearance:none; width:14px; height:14px; margin-top:-5px; border-radius:50%;
+  background:#fff; border:0; box-shadow:0 0 0 3px rgba(10,14,24,.55), 0 0 12px var(--c1);
+}
+input[type=range]::-moz-range-track{height:4px; border-radius:999px; background:linear-gradient(90deg,var(--c0),var(--c1),var(--c2));}
+input[type=range]::-moz-range-thumb{width:14px; height:14px; border-radius:50%; background:#fff; border:0;}
+#sens{width:96px;} #opacity{width:96px;}
+
+.trackWrap{display:none; align-items:center; gap:9px; flex:1 1 280px; min-width:240px; margin-left:auto;}
+.trackWrap.on{display:flex;}
+.playBtn{
+  width:30px; height:30px; border-radius:50%; border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.07); color:#fff; font-size:11px; line-height:1; flex:none;
+  display:grid; place-items:center; transition:all .2s ease;
+}
+.playBtn:hover{background:rgba(255,255,255,.14); box-shadow:0 0 14px color-mix(in srgb, var(--c1) 45%, transparent);}
+.trackName{font-size:12px; color:#dfe6f6; font-weight:600; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.seek{flex:1 1 auto; min-width:90px;}
+.timeLabel{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace; font-size:11px; color:#9ea9c2; white-space:nowrap;}
+
+/* ───────── toast / misc ───────── */
+#toast{
+  position:absolute; left:50%; top:calc(84px + var(--sat)); transform:translate(-50%,-8px);
+  max-width:min(620px, 86vw); text-align:center;
+  padding:9px 16px; border-radius:999px; font-size:12.5px; font-weight:600; color:#eef2fd;
+  background:rgba(12,16,28,.78); border:1px solid rgba(255,255,255,.13);
+  -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+  box-shadow:0 10px 30px rgba(0,0,0,.5);
+  opacity:0; pointer-events:none; transition:opacity .3s ease, transform .3s ease; z-index:30;
+}
+#toast.show{opacity:1; transform:translate(-50%,0);}
+
+/* 스와이프 이펙트 전환 알림 — 화면 중앙 가까이 스윽 떠오르는 작은 알약 */
+#fxToast{
+  position:absolute; left:50%; top:46%; transform:translate(-50%,-50%) scale(.94);
+  max-width:86vw; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  padding:10px 22px; border-radius:999px; font-size:14.5px; font-weight:800; letter-spacing:.01em; color:#fff;
+  background:linear-gradient(180deg, rgba(12,17,32,.78), rgba(5,8,16,.82));
+  border:1px solid color-mix(in srgb, var(--c1) 55%, white 14%);
+  -webkit-backdrop-filter:blur(18px) saturate(135%); backdrop-filter:blur(18px) saturate(135%);
+  box-shadow:0 12px 34px rgba(0,0,0,.55), 0 0 26px color-mix(in srgb, var(--c1) 42%, transparent), inset 0 1px 0 rgba(255,255,255,.14);
+  text-shadow:0 0 12px color-mix(in srgb, var(--c0) 60%, transparent);
+  opacity:0; pointer-events:none; z-index:31; transition:opacity .22s ease, transform .22s ease;
+}
+#fxToast.show{opacity:1; transform:translate(-50%,-50%) scale(1);}
+
+/* drop overlay */
+#stage.dragging::after{
+  content:'파일을 놓으면 바로 재생합니다 · MP3 / MP4';
+  position:absolute; inset:14px; z-index:40; border-radius:22px;
+  border:2px dashed color-mix(in srgb, var(--c0) 70%, white 10%);
+  background:rgba(6,10,20,.55); color:#fff; font-size:16px; font-weight:700;
+  display:grid; place-items:center; pointer-events:none;
+}
+
+/* ───────── responsive ───────── */
+@media (max-width:1380px){
+  .title{display:none;}
+}
+@media (max-width:1100px){
+  .topbar{gap:8px 10px; padding:8px 10px;}
+  .modeSwitch button{padding:6px 11px;}
+}
+@media (max-width:900px){
+  .topbar{gap:6px 8px; padding:7px 9px;}
+  .brand{gap:7px;}
+  .modeSwitch button{font-size:12px; padding:5px 10px;}
+  .src{font-size:11.5px; padding:5px 9px;}
+  .iconbtn{width:32px; height:32px;}
+}
+@media (max-width:820px){
+  #hud{padding:calc(10px + var(--sat)) calc(10px + var(--sar)) calc(10px + var(--sab)) calc(10px + var(--sal));}
+  .fitBtn{font-size:12px; padding:5px 9px 5px 8px; gap:4px;}
+  .topbar{padding:8px 10px; border-radius:16px; gap:8px;}
+  .sources{order:3; margin-left:0; width:100%; justify-content:flex-start;}
+  .modeSwitch{margin-left:auto;}
+  #btnHideUI{display:none;}
+  .dock{padding:8px 8px 9px; border-radius:18px;}
+  .autoBtn{padding:6px 10px; font-size:12px;}
+  .ctlRow{gap:8px;}
+  .trackName{max-width:110px;}
+}
+
+</style>
+</head>
+<body>
+<div id="stage" class="view-video no-video">
+  <video id="video" playsinline webkit-playsinline muted preload="auto"></video>
+  <div id="backdrop"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+  <canvas id="gl"></canvas>
+  <div id="fade"></div>
+
+  <div id="standby" aria-hidden="true">
+    <div class="horizon"></div>
+    <div class="standbyPill"><i></i><span><b>대기 중</b> · <b>파일 열기</b> · <b>마이크</b> · <b>화면/탭 소리</b>로 음악을 재생하세요</span></div>
+  </div>
+
+  <div id="hud">
+    <header class="topbar glass">
+      <div class="brand">
+        <span class="logo"></span>
+        <span class="title">MUSIC VISUALIZER</span>
+        <span class="live"><i></i>LIVE</span>
+      </div>
+      <div class="modeSwitch" role="group" aria-label="영상 표시 모드">
+        <button type="button" data-view="video" class="on">영상 보기</button>
+        <button type="button" data-view="hide">영상 숨김</button>
+      </div>
+      <button type="button" id="btnFit" class="fitBtn" title="영상 비율 맞춤 · 원본" aria-label="영상 비율 맞춤 (원본 → 채우기 → 쇼츠 확대)">
+        <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="btnFitLabel">원본</span>
+      </button>
+      <div class="sources" role="group" aria-label="오디오 소스">
+        <button type="button" data-src="demo" class="src">데모 비트</button>
+        <button type="button" data-src="file" class="src">파일 열기</button>
+        <button type="button" data-src="mic" class="src">마이크</button>
+        <button type="button" data-src="tab" class="src">화면/탭 소리</button>
+        <button type="button" id="btnInstall" class="installBtn" hidden title="앱으로 설치 · 홈 화면에 추가" aria-label="앱 설치 또는 홈 화면에 추가">
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false"><path d="M12 3.5v10.8M12 14.3l-4-4M12 14.3l4-4M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="btnInstallLabel">설치</span>
+        </button>
+      </div>
+      <button type="button" id="btnHideUI" class="iconbtn" title="UI 숨기기 (H)" aria-label="UI 숨기기">H</button>
+    </header>
+
+    <footer class="dock glass">
+      <div class="fxRow">
+        <div id="fxStrip" class="fxStrip" role="tablist" aria-label="이펙트 선택"></div>
+        <button type="button" id="btnAuto" class="autoBtn" title="일정 시간마다 다음 이펙트로 부드럽게 자동 전환"><span class="spin">⟳</span> 자동 전환</button>
+      </div>
+      <div class="ctlRow">
+        <div id="palRow" class="palRow" role="group" aria-label="컬러 팔레트"></div>
+        <div class="divider"></div>
+        <label class="sld" title="스펙트럼 감도">
+          <span>감도</span>
+          <input id="sens" type="range" min="0.3" max="3" step="0.05" value="1">
+          <em id="sensVal">1.00×</em>
+        </label>
+        <label class="sld" id="opacityWrap" title="영상 위 이펙트 투명도 (영상 보기 모드)">
+          <span>투명도</span>
+          <input id="opacity" type="range" min="0.15" max="1" step="0.01" value="0.6">
+          <em id="opacityVal">60%</em>
+        </label>
+        <div id="trackWrap" class="trackWrap">
+          <button type="button" id="btnPlay" class="playBtn" title="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">▶</button>
+          <span id="trackName" class="trackName">—</span>
+          <input id="seek" class="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="재생 위치">
+          <span id="timeLabel" class="timeLabel">0:00 / 0:00</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="fxToast" role="status" aria-live="polite"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <input id="fileInput" type="file" accept="audio/*,video/*" hidden>
+</div>
+<script>
+/* ═══════════════════════════════════════════════════════════════
+   Shader sources — 15 OLED visualizer effects (WebGL2 / GLSL ES 3.00)
+   ═══════════════════════════════════════════════════════════════ */
+const VERT_SRC = `#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 pos = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  vUv = pos * 0.5 + 0.5;
+  gl_Position = vec4(pos, 0.0, 1.0);
+}`;
+
+const SHADER_HEADER = `#version 300 es
+precision highp float;
+precision highp int;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2  uRes;
+uniform float uTime;
+uniform float uAspect;
+uniform sampler2D uSpec;
+uniform sampler2D uWave;
+uniform sampler2D uPrev;
+uniform vec3  uC0;
+uniform vec3  uC1;
+uniform vec3  uC2;
+uniform float uBass;
+uniform float uMid;
+uniform float uTreble;
+uniform float uKick;
+uniform float uEnergy;
+uniform float uVuL;
+uniform float uVuR;
+uniform float uHidden;
+uniform float uFxAlpha;
+uniform float uWarpPhase;
+uniform float uDecay;
+uniform float uTrailZoom;
+uniform float uTrailRotC;
+uniform float uTrailRotS;
+
+const float PI  = 3.14159265359;
+const float TAU = 6.28318530718;
+const float NB  = 64.0;
+const vec3  BASECOL = vec3(0.0118, 0.0196, 0.0392);
+
+float bandF(float idx){
+  idx = clamp(idx, 0.0, NB - 1.0);
+  return textureLod(uSpec, vec2((idx + 0.5) / NB, 0.5), 0.0).r;
+}
+float peakF(float idx){
+  idx = clamp(idx, 0.0, NB - 1.0);
+  return textureLod(uSpec, vec2((idx + 0.5) / NB, 0.5), 0.0).g;
+}
+float waveF(float idx){
+  idx = clamp(idx, 0.0, 255.0);
+  return textureLod(uWave, vec2((idx + 0.5) / 256.0, 0.5), 0.0).r * 2.0 - 1.0;
+}
+vec3 pal(float t){
+  t = fract(t);
+  vec3 c = mix(uC0, uC1, smoothstep(0.0, 0.5, t));
+  return mix(c, uC2, smoothstep(0.5, 1.0, t));
+}
+float hash11(float p){ p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+float hash21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float vnoise(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i); float b = hash21(i + vec2(1.0, 0.0)); float c = hash21(i + vec2(0.0, 1.0)); float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm3(vec2 p){
+  float s = 0.0; float a = 0.5;
+  for(int i = 0; i < 3; i++){ s += a * vnoise(p); p = p * 2.03 + vec2(11.7, 7.3); a *= 0.5; }
+  return s;
+}
+float sdRoundBox(vec2 p, vec2 b, float r){
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+float sdSeg(vec2 p, vec2 a, vec2 b, float r){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-9), 0.0, 1.0);
+  return length(pa - ba * h) - r;
+}
+vec3 tone(vec3 c){ c = max(c, 0.0); return 1.0 - exp(-c * 1.22); }
+vec3 starDust(vec2 p, float scale, float bright){
+  vec2 gp = p * scale;
+  vec2 gi = floor(gp); vec2 gf = fract(gp) - 0.5;
+  float h = hash21(gi + 3.17);
+  float hh = hash21(gi + 9.41);
+  vec2 off = (vec2(h, hh) - 0.5) * 0.7;
+  float sd = length(gf - off);
+  float tw = 0.55 + 0.45 * sin(uTime * (0.8 + 2.6 * hh) + h * 37.0);
+  float on = step(0.82, hh);
+  float d = smoothstep(0.075, 0.0, sd);
+  return mix(pal(0.45 + 0.3 * h), vec3(1.0), 0.35) * d * on * tw * bright;
+}
+vec4 finish(vec3 light, vec3 bg){
+  vec3 t = tone(light);
+  vec4 o;
+  if(uHidden > 0.5){
+    o = vec4(BASECOL + bg + t, 1.0);
+  } else {
+    t *= uFxAlpha;
+    float l = max(t.r, max(t.g, t.b));
+    o = vec4(t, clamp(l, 0.0, 0.94));
+  }
+  o.rgb += (hash21(gl_FragCoord.xy + fract(uTime) * 17.0) - 0.5) * 0.006;
+  return o;
+}
+`;
+
+const TRAIL_MAIN = `
+void main(){
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+  vec3 light = tone(scene(p));
+  vec2 cuv = gl_FragCoord.xy / uRes;
+  vec2 d = cuv - 0.5;
+  vec2 ruv = vec2(uTrailRotC * d.x - uTrailRotS * d.y, uTrailRotS * d.x + uTrailRotC * d.y) * uTrailZoom + 0.5;
+  vec2 px = 1.0 / uRes;
+  vec3 prev = textureLod(uPrev, ruv, 0.0).rgb * 0.44;
+  prev += (textureLod(uPrev, ruv + vec2(px.x * 1.6, 0.0), 0.0).rgb
+         + textureLod(uPrev, ruv - vec2(px.x * 1.6, 0.0), 0.0).rgb
+         + textureLod(uPrev, ruv + vec2(0.0, px.y * 1.6), 0.0).rgb
+         + textureLod(uPrev, ruv - vec2(0.0, px.y * 1.6), 0.0).rgb) * 0.14;
+  light = max(light, prev * uDecay);
+  fragColor = vec4(light, 1.0);
+}
+`;
+
+const COMP_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uAccum;
+uniform float uHidden;
+uniform float uFxAlpha;
+uniform float uTime;
+void main(){
+  vec3 light = textureLod(uAccum, vUv, 0.0).rgb;
+  vec4 o;
+  if(uHidden > 0.5){
+    o = vec4(vec3(0.0118, 0.0196, 0.0392) + light, 1.0);
+  } else {
+    light *= uFxAlpha;
+    float l = max(light.r, max(light.g, light.b));
+    o = vec4(light, clamp(l, 0.0, 0.94));
+  }
+  o.rgb += (fract(sin(dot(gl_FragCoord.xy + uTime * 13.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.006;
+  fragColor = o;
+}`;
+
+const SCENE_SRC = {};
+
+/* ───────────── 01 · 네온 반사 바 (bars) ───────────── */
+SCENE_SRC.bars = `
+const float BAR_W = 1.40;
+const float BAR_N = 64.0;
+const float BAR_BASE = -0.160;
+const float BAR_FLOOR = -0.180;
+const float BAR_H = 0.56;
+
+vec3 barColumn(vec2 q, float u, float px, float blur){
+  float cell = BAR_W / BAR_N;
+  float bi = clamp(floor(u), 0.0, BAR_N - 1.0);
+  float cx = -BAR_W * 0.5 + (bi + 0.5) * cell;
+  float dx = q.x - cx;
+  if(abs(dx) > cell * 2.4) return vec3(0.0);
+  float v = bandF(bi);
+  float vp = peakF(bi);
+  float r = cell * 0.295;
+  float h = 0.026 + pow(v, 0.95) * BAR_H;
+  float y0 = BAR_BASE + r;
+  float y1 = max(BAR_BASE + h - r, y0 + 0.0005);
+  float d = sdSeg(q, vec2(cx, y0), vec2(cx, y1), r);
+  float w = px * 0.9 + blur;
+  float fill = smoothstep(w, -w, d);
+  float yN = clamp((q.y - BAR_BASE) / max(h, 0.001), 0.0, 1.0);
+  vec3 col = pal(0.02 + 0.80 * yN + 0.14 * (bi / (BAR_N - 1.0)));
+  float strip = exp(-(dx * dx) / (r * r * 0.18));
+  vec3 body = mix(col, vec3(1.0), 0.20 * smoothstep(0.62, 1.0, yN)) * (0.86 + 0.36 * yN);
+  body += vec3(1.0) * strip * 0.13 * (0.30 + 0.70 * yN);
+  vec3 light = body * fill;
+  float dg = max(d, 0.0);
+  float g1 = exp(-dg * 150.0) * 0.44 + exp(-dg * 42.0) * 0.11;
+  light += mix(col, vec3(1.0), 0.10) * g1 * (0.50 + 0.60 * yN) * (1.0 - 0.80 * fill);
+  float capOn = smoothstep(0.015, 0.07, vp);
+  float py = BAR_BASE + 0.026 + pow(vp, 0.95) * BAR_H + 0.020;
+  float dcap = sdRoundBox(q - vec2(cx, py), vec2(r * 0.96, 0.0052), 0.0052);
+  float capFill = smoothstep(w, -w, dcap);
+  float capGlow = exp(-max(dcap, 0.0) * 140.0) * 0.40 + exp(-max(dcap, 0.0) * 32.0) * 0.08;
+  vec3 capCol = mix(uC2, vec3(1.0), 0.38);
+  light += capCol * (capFill * 1.05 + capGlow) * capOn;
+  return light;
+}
+
+vec4 scene(vec2 p){
+  float px = 1.0 / uRes.y;
+  vec3 light = vec3(0.0);
+  float cell = BAR_W / BAR_N;
+  float u = (p.x + BAR_W * 0.5) / cell;
+  if(p.x > -BAR_W * 0.5 - 0.02 && p.x < BAR_W * 0.5 + 0.02){
+    light += barColumn(p, u, px, 0.0);
+    if(p.y < BAR_FLOOR && p.y > BAR_FLOOR - 0.24){
+      float dy = BAR_FLOOR - p.y;
+      vec2 rq = vec2(p.x, BAR_FLOOR + dy * 0.82);
+      vec3 refl = barColumn(rq, u, px, 0.0015 + dy * 0.055);
+      light += refl * 0.30 * exp(-dy * 14.0) * vec3(0.82, 0.90, 1.0);
+    }
+  }
+  float hx = clamp((p.x + BAR_W * 0.5) / BAR_W, 0.0, 1.0);
+  float ends = smoothstep(0.0, 0.045, hx) * smoothstep(0.0, 0.045, 1.0 - hx);
+  float hv = bandF(hx * (BAR_N - 1.0));
+  float line = exp(-(((p.y - BAR_FLOOR) / (px * 1.5)) * ((p.y - BAR_FLOOR) / (px * 1.5))));
+  float hglow = exp(-abs(p.y - BAR_FLOOR) * 40.0);
+  vec3 hcol = mix(pal(0.36 + 0.22 * hx), vec3(1.0), 0.38);
+  light += hcol * (line * 0.62 * (0.55 + 0.45 * hv) + hglow * 0.11 * (0.45 + 0.55 * hv)) * ends;
+  float gy = max(p.y - BAR_FLOOR, 0.0);
+  vec3 bg = pal(0.55) * 0.070 * exp(-length(vec2(p.x * 0.85, gy * 2.1)) * 2.0) * (0.55 + 0.75 * uBass)
+          + pal(0.10) * 0.035 * exp(-length(vec2(p.x * 0.55, (p.y + 0.24) * 1.3)) * 1.8) * (0.5 + 0.6 * uMid)
+          + starDust(p, 36.0, 0.20);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 02 · 미러 대칭 바 (mirror) ───────────── */
+SCENE_SRC.mirror = `
+const float MIR_W = 1.44;
+const float MIR_N = 64.0;
+const float MIR_H = 0.33;
+
+vec3 mirrorColumn(vec2 q, float u, float px){
+  float cell = MIR_W / MIR_N;
+  float bi = clamp(floor(u), 0.0, MIR_N - 1.0);
+  float cx = -MIR_W * 0.5 + (bi + 0.5) * cell;
+  float dx = q.x - cx;
+  if(abs(dx) > cell * 2.6) return vec3(0.0);
+  float v = bandF(bi);
+  float vp = peakF(bi);
+  float r = cell * 0.285;
+  float ay = abs(q.y);
+  float h = 0.020 + pow(v, 1.15) * MIR_H;
+  float d = sdSeg(vec2(dx, ay), vec2(0.0, r + 0.004), vec2(0.0, max(h - r, r + 0.006)), r);
+  float w = px * 0.9;
+  float fill = smoothstep(w, -w, d);
+  float yN = clamp(ay / max(h, 0.001), 0.0, 1.0);
+  vec3 col = pal(0.08 + 0.78 * yN + 0.10 * (bi / (MIR_N - 1.0)));
+  float core = exp(-(dx * dx) / (r * r * 0.20));
+  vec3 body = mix(col, vec3(1.0), 0.18 * smoothstep(0.55, 1.0, yN)) * (0.86 + 0.38 * yN) + vec3(1.0) * core * 0.15 * (0.3 + 0.7 * yN);
+  vec3 light = body * fill;
+  float dg = max(d, 0.0);
+  light += mix(col, vec3(1.0), 0.1) * (exp(-dg * 150.0) * 0.44 + exp(-dg * 42.0) * 0.11) * (0.55 + 0.6 * yN) * (1.0 - 0.80 * fill);
+  float capOn = smoothstep(0.015, 0.07, vp);
+  float py = 0.020 + pow(vp, 1.15) * MIR_H + 0.021;
+  float dcap = sdRoundBox(vec2(dx, ay - py), vec2(r * 0.98, 0.0054), 0.0054);
+  vec3 capCol = mix(uC2, vec3(1.0), 0.4);
+  light += capCol * (smoothstep(w, -w, dcap) * 1.05 + exp(-max(dcap, 0.0) * 140.0) * 0.36) * capOn * 0.85;
+  for(int s = 0; s < 2; s++){
+    float fs = float(s);
+    float hs = hash21(vec2(bi * 1.7 + fs * 9.1, fs + 3.0));
+    float ph = fract(uTime * (0.5 + 0.55 * hs) + hs * 7.0);
+    float spx = cx + (hash21(vec2(bi, fs + 11.0)) - 0.5) * cell * 0.7;
+    float spy = py + ph * (0.07 + 0.13 * uTreble);
+    vec2 sd2 = vec2(q.x - spx, ay - spy);
+    float sz = 0.0020 + 0.0022 * hs;
+    float sg = exp(-dot(sd2, sd2) / (sz * sz)) * (1.0 - ph) * (0.14 + 0.9 * uTreble) * capOn;
+    light += mix(pal(0.55 + 0.3 * hs), vec3(1.0), 0.45) * sg * 2.6;
+  }
+  return light;
+}
+
+vec4 scene(vec2 p){
+  float px = 1.0 / uRes.y;
+  vec3 light = vec3(0.0);
+  float cell = MIR_W / MIR_N;
+  float u = (p.x + MIR_W * 0.5) / cell;
+  if(p.x > -MIR_W * 0.5 - 0.02 && p.x < MIR_W * 0.5 + 0.02){
+    light += mirrorColumn(p, u, px);
+  }
+  float hx = clamp((p.x + MIR_W * 0.5) / MIR_W, 0.0, 1.0);
+  float ends = smoothstep(0.0, 0.05, hx) * smoothstep(0.0, 0.05, 1.0 - hx);
+  float lv = bandF(hx * (MIR_N - 1.0));
+  float line = exp(-((p.y / (px * 1.35)) * (p.y / (px * 1.35))));
+  float glow = exp(-abs(p.y) * 48.0);
+  vec3 lc = mix(pal(0.55), vec3(1.0), 0.45);
+  light += lc * (line * 1.15 * (0.55 + 0.45 * lv) + glow * 0.17 * (0.45 + 0.55 * lv) + exp(-abs(p.y) * 240.0) * 0.55) * ends;
+  vec3 bg = pal(0.35) * 0.060 * exp(-length(p * vec2(0.72, 2.6)) * 2.3) * (0.45 + 0.85 * uBass)
+          + pal(0.78) * 0.040 * exp(-length(p * vec2(0.5, 1.5)) * 2.6) * (0.4 + 0.7 * uMid)
+          + starDust(p, 34.0, 0.17);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 03 · LED 세그먼트 바 (led) ───────────── */
+SCENE_SRC.led = `
+const float LED_W = 1.40;
+const float LED_N = 64.0;
+const float LED_SEGS = 26.0;
+const float LED_H = 0.565;
+const float LED_BASE = -0.162;
+const float LED_FLOOR = -0.181;
+
+vec3 ledColumn(vec2 q, float u, float px, float blur){
+  float cell = LED_W / LED_N;
+  float bi = clamp(floor(u), 0.0, LED_N - 1.0);
+  float cx = -LED_W * 0.5 + (bi + 0.5) * cell;
+  float dx = q.x - cx;
+  if(abs(dx) > cell * 2.3) return vec3(0.0);
+  float v = bandF(bi);
+  float vp = peakF(bi);
+  float segH = LED_H / LED_SEGS;
+  float sy = (q.y - LED_BASE) / segH;
+  float w = px * 0.9 + blur;
+  vec3 light = vec3(0.0);
+  float litTop = v * LED_SEGS;
+  if(sy > -0.05 && sy < LED_SEGS + 0.05){
+    float row = floor(sy);
+    float cy = LED_BASE + (row + 0.5) * segH;
+    float d = sdRoundBox(vec2(dx, q.y - cy), vec2(cell * 0.355, segH * 0.355), segH * 0.14);
+    float fill = smoothstep(w, -w, d);
+    float rowN = clamp((row + 0.5) / LED_SEGS, 0.0, 1.0);
+    float litAmt = clamp(litTop - row, 0.0, 1.0);
+    float lit = smoothstep(0.02, 0.42, litAmt);
+    float tip = exp(-(((row + 0.5 - litTop) * 1.5) * ((row + 0.5 - litTop) * 1.5))) * lit;
+    vec3 col = pal(0.04 + 0.84 * rowN);
+    vec3 blk = col * 0.045;
+    vec3 litCol = col * (0.84 + 0.16 * rowN) + mix(col, vec3(1.0), 0.42) * tip * 0.62;
+    float inner = 0.86 + 0.26 * exp(-(((fract(sy) - 0.38) / 0.24) * ((fract(sy) - 0.38) / 0.24)));
+    light = (blk + litCol * lit * inner) * fill;
+  }
+  float topY = LED_BASE + litTop * segH;
+  float halo = exp(-abs(dx) * 190.0) * exp(-max(q.y - topY, 0.0) * 17.0) * exp(-max(LED_BASE - q.y, 0.0) * 40.0);
+  float halo2 = exp(-abs(dx) * 70.0) * exp(-abs(q.y - topY) * 34.0);
+  vec3 hc = pal(0.04 + 0.84 * clamp(litTop / LED_SEGS, 0.0, 1.0));
+  light += hc * (halo * 0.26 + halo2 * 0.05) * (0.5 + 0.7 * v);
+  float capOn = smoothstep(0.02, 0.08, vp);
+  float pRow = vp * LED_SEGS + 0.55;
+  float pcy = LED_BASE + pRow * segH;
+  float dcap = sdRoundBox(vec2(dx, q.y - pcy), vec2(cell * 0.33, segH * 0.26), segH * 0.12);
+  float capFill = smoothstep(w, -w, dcap);
+  vec3 capCol = mix(uC2, vec3(1.0), 0.45);
+  light += capCol * (capFill * 1.1 + exp(-max(dcap, 0.0) * 150.0) * 0.36 + exp(-max(dcap, 0.0) * 40.0) * 0.08) * capOn;
+  return light;
+}
+
+vec4 scene(vec2 p){
+  float px = 1.0 / uRes.y;
+  vec3 light = vec3(0.0);
+  float cell = LED_W / LED_N;
+  float u = (p.x + LED_W * 0.5) / cell;
+  if(p.x > -LED_W * 0.5 - 0.02 && p.x < LED_W * 0.5 + 0.02){
+    light += ledColumn(p, u, px, 0.0);
+    if(p.y < LED_FLOOR && p.y > LED_FLOOR - 0.19){
+      float dy = LED_FLOOR - p.y;
+      vec2 rq = vec2(p.x, LED_FLOOR + dy * 0.86);
+      light += ledColumn(rq, u, px, 0.001 + dy * 0.05) * 0.24 * exp(-dy * 20.0) * vec3(0.82, 0.9, 1.0);
+    }
+  }
+  float hx = clamp((p.x + LED_W * 0.5) / LED_W, 0.0, 1.0);
+  float ends = smoothstep(0.0, 0.045, hx) * smoothstep(0.0, 0.045, 1.0 - hx);
+  float hv = bandF(hx * (LED_N - 1.0));
+  float line = exp(-(((p.y - LED_FLOOR) / (px * 1.4)) * ((p.y - LED_FLOOR) / (px * 1.4))));
+  float hglow = exp(-abs(p.y - LED_FLOOR) * 44.0);
+  vec3 hcol = mix(pal(0.40 + 0.2 * hx), vec3(1.0), 0.35);
+  light += hcol * (line * 0.45 * (0.5 + 0.5 * hv) + hglow * 0.085 * (0.4 + 0.6 * hv)) * ends;
+  float gy = max(p.y - LED_FLOOR, 0.0);
+  vec3 bg = pal(0.55) * 0.065 * exp(-length(vec2(p.x * 0.85, gy * 2.1)) * 2.0) * (0.55 + 0.75 * uBass)
+          + pal(0.12) * 0.032 * exp(-length(vec2(p.x * 0.55, (p.y + 0.22) * 1.3)) * 1.8) * (0.5 + 0.6 * uMid)
+          + starDust(p, 36.0, 0.16);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 04 · 아날로그 VU 미터 (vu) ───────────── */
+SCENE_SRC.vu = `
+vec3 vuGauge(vec2 q, float val, float px, float seed){
+  const float RF = 0.243;
+  const float RARC = 0.288;
+  const float SWEEP = 0.8727;
+  vec2 piv = vec2(0.0, -0.155);
+  vec3 light = vec3(0.0);
+  float r = length(q);
+  float ang0 = atan(q.y, q.x);
+  // ambient glow around bezel
+  float outerGlow = smoothstep(0.258, 0.274, r) * exp(-(r - 0.258) * 42.0);
+  light += pal(0.5) * outerGlow * 0.26 * (0.35 + 0.8 * uBass);
+  // bezel
+  float bezD = abs(r - 0.2515) - 0.0085;
+  float bez = smoothstep(px * 1.4, -px * 1.4, bezD);
+  vec2 nq = q / max(r, 1e-4);
+  float hlz = pow(max(0.0, dot(nq, normalize(vec2(-0.55, 0.83)))), 2.5);
+  vec3 bezCol = vec3(0.15, 0.17, 0.22) * (0.55 + 0.9 * hlz) + vec3(1.0) * hlz * 0.30
+              + pal(0.5) * 0.22 * ((0.5 + 0.5 * sin(ang0 + 2.2 + seed * 2.0)) * (0.5 + 0.5 * sin(ang0 + 2.2 + seed * 2.0)));
+  light += bezCol * bez;
+  // face
+  float face = smoothstep(px * 1.4, -px * 1.4, r - RF);
+  vec3 faceCol = mix(vec3(0.070, 0.078, 0.104), vec3(0.020, 0.024, 0.038), smoothstep(0.0, RF, r));
+  float back1 = exp(-(((r - 0.20) / 0.085) * ((r - 0.20) / 0.085)));
+  float back2 = exp(-(((r - 0.115) / 0.075) * ((r - 0.115) / 0.075)));
+  faceCol += pal(0.14 + seed * 0.5) * 0.16 * back1 * (0.45 + 0.75 * uBass);
+  faceCol += pal(0.55 + seed * 0.35) * 0.08 * back2 * (0.4 + 0.65 * uMid);
+  faceCol *= 0.94 + 0.06 * sin(ang0 * 90.0 + r * 70.0);
+  faceCol *= 1.0 - 0.45 * smoothstep(0.19, 0.243, r);
+  light += faceCol * face;
+  // arc scale (polar around pivot)
+  vec2 qq = q - piv;
+  float rp = length(qq);
+  float ang = atan(qq.x, qq.y);
+  float tt = clamp((ang + SWEEP) / (2.0 * SWEEP), 0.0, 1.0);
+  float inArc = smoothstep(SWEEP + 0.004, SWEEP - 0.012, abs(ang));
+  float arcD = abs(rp - RARC) - 0.0023;
+  float arcLine = smoothstep(px * 1.3, -px * 1.3, arcD) * inArc;
+  float arcN = exp(-(((tt - clamp(val, 0.0, 1.0)) / 0.20) * ((tt - clamp(val, 0.0, 1.0)) / 0.20)));
+  vec3 arcCol = pal(tt * 0.92);
+  arcCol = mix(arcCol, mix(uC2, vec3(1.0), 0.3), smoothstep(0.80, 0.985, tt));
+  float arcI = 0.55 + 1.05 * arcN;
+  light += arcCol * arcLine * arcI * 1.15;
+  light += arcCol * (exp(-abs(rp - RARC) * 95.0) * 0.42 + exp(-abs(rp - RARC) * 26.0) * 0.10) * inArc * (0.6 + 0.9 * arcN);
+  // ticks
+  float t40 = tt * 40.0;
+  float near = floor(t40 + 0.5);
+  float dTick = abs(t40 - near) / 40.0 * (2.0 * SWEEP) * rp;
+  float major = 1.0 - mod(near, 2.0);
+  float tw = mix(0.00085, 0.00125, major);
+  float tickMask = smoothstep(tw, tw * 0.3, dTick);
+  float rOut = RARC - 0.006;
+  float rIn = RARC - mix(0.016, 0.033, major);
+  float tickRad = smoothstep(rIn - 0.0015, rIn + 0.0015, rp) * smoothstep(rOut + 0.0015, rOut - 0.0015, rp);
+  vec3 tickCol = mix(vec3(0.80, 0.86, 0.98), pal(tt * 0.92), 0.28);
+  tickCol = mix(tickCol, mix(uC2, vec3(1.0), 0.45), smoothstep(0.80, 0.96, tt));
+  light += tickCol * tickMask * tickRad * inArc * mix(0.38, 0.92, major);
+  // needle
+  float vClamped = clamp(val, 0.0, 1.03);
+  float na = mix(-SWEEP, SWEEP, vClamped);
+  vec2 nd = vec2(sin(na), cos(na));
+  vec2 vperp = vec2(nd.y, -nd.x);
+  float along = dot(qq, nd);
+  float perp = dot(qq, vperp);
+  float len = RARC - 0.007;
+  float thick = mix(0.0026, 0.0009, clamp(along / len, 0.0, 1.0));
+  float ndlD = sdSeg(vec2(perp, along), vec2(0.0, 0.0), vec2(0.0, len), 0.0) - thick;
+  float ndlFill = smoothstep(px * 0.85, -px * 0.85, ndlD);
+  float ndlGlow = exp(-max(ndlD, 0.0) * 150.0) * 0.85 + exp(-max(ndlD, 0.0) * 34.0) * 0.22;
+  vec3 ndlCol = mix(pal(clamp(val, 0.0, 1.0) * 0.9), vec3(1.0), 0.55);
+  vec3 ndl = ndlCol * (ndlFill * 1.7 + ndlGlow);
+  // hub
+  float hubR = length(qq);
+  float hub = smoothstep(px * 1.4, -px * 1.4, hubR - 0.026);
+  float hubHl = ((max(0.0, dot(qq / max(hubR, 1e-4), vec2(-0.5, 0.86)))) * (max(0.0, dot(qq / max(hubR, 1e-4), vec2(-0.5, 0.86)))));
+  vec3 hubCol = vec3(0.10, 0.115, 0.15) * (0.6 + 0.8 * hubHl) + pal(0.5) * exp(-((hubR / 0.012) * (hubR / 0.012))) * 0.9;
+  light += ndl * (1.0 - hub) + hubCol * hub;
+  light += pal(0.5) * exp(-hubR * 70.0) * 0.22 * (0.5 + 0.6 * uBass);
+  // glass sheen
+  float glass = exp(-(((r - 0.185) / 0.038) * ((r - 0.185) / 0.038))) * pow(0.5 + 0.5 * cos(ang0 - 2.15), 3.0) * face;
+  light += vec3(0.8, 0.9, 1.0) * glass * 0.085;
+  float glass2 = exp(-(((r - 0.205) / 0.016) * ((r - 0.205) / 0.016))) * pow(0.5 + 0.5 * cos(ang0 + 0.85), 4.0) * face;
+  light += vec3(0.8, 0.9, 1.0) * glass2 * 0.045;
+  return light;
+}
+
+vec4 scene(vec2 p){
+  float sc = clamp(uAspect / 1.6, 0.6, 1.0);
+  vec2 q = p / sc;
+  float px = 1.0 / (uRes.y * sc);
+  vec3 light = vec3(0.0);
+  vec2 cL = vec2(-0.365, 0.0);
+  vec2 cR = vec2(0.365, 0.0);
+  light += vuGauge(q - cL, uVuL, px, 0.0);
+  light += vuGauge(q - cR, uVuR, px, 1.0);
+  vec3 bg = pal(0.25) * 0.085 * exp(-dot(q - cL, q - cL) / 0.09) * (0.4 + 0.8 * uBass)
+          + pal(0.72) * 0.085 * exp(-dot(q - cR, q - cR) / 0.09) * (0.4 + 0.8 * uMid)
+          + starDust(p, 42.0, 0.14);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 05 · 오로라 웨이브 (aurora) ───────────── */
+SCENE_SRC.aurora = `
+vec4 scene(vec2 p){
+  float t = uTime;
+  vec3 light = vec3(0.0);
+  float x = p.x;
+  float u = clamp(x / 1.6 + 0.5, 0.0, 1.0);
+  float s = 0.5 * bandF(u * 26.0) + 0.5 * bandF(8.0 + u * 50.0);
+  float energy = 0.66 + 0.52 * uEnergy + 0.22 * uBass;
+  for(int i = 0; i < 6; i++){
+    float fi = float(i);
+    float base = -0.300 + fi * 0.114;
+    float amp = 0.038 + 0.076 * s + 0.016 * uBass;
+    float ph = fi * 1.73;
+    float w1 = sin(x * (2.0 + fi * 0.34) + t * (0.46 + 0.095 * fi) + ph);
+    float w2 = sin(x * (4.4 - fi * 0.29) - t * (0.30 + 0.058 * fi) + ph * 1.9);
+    float y = base + amp * (0.64 * w1 + 0.36 * w2) + uBass * 0.022 * sin(t * 1.3 + fi * 0.9);
+    float d = p.y - y;
+    float above = max(d, 0.0);
+    float below = max(-d, 0.0);
+    float curtain = exp(-above / (0.052 + 0.026 * fi / 5.0)) * exp(-below / 0.028);
+    float silk = exp(-((d / 0.0084) * (d / 0.0084)));
+    float core = exp(-((d / 0.0030) * (d / 0.0030)));
+    float rays = 0.80 + 0.20 * sin(x * 22.0 + 1.6 * sin(x * 3.1 + t * 0.32 + fi * 1.1) + t * 0.55 + fi * 2.0);
+    vec3 col = pal(clamp(0.02 + 0.90 * (fi / 5.0) + 0.035 * sin(t * 0.25 + fi), 0.0, 0.97));
+    light += col * curtain * rays * (0.19 + 0.40 * s) * energy;
+    light += col * silk * rays * (0.40 + 0.52 * s) * energy;
+    light += mix(col, vec3(1.0), 0.55) * core * rays * (0.28 + 0.56 * s) * energy;
+  }
+  vec3 bg = pal(0.5) * 0.055 * exp(-length(p * vec2(0.42, 0.95)) * 2.1) * (0.5 + 0.8 * uEnergy)
+          + pal(0.18) * 0.045 * exp(-(((p.y + 0.42) / 0.24) * ((p.y + 0.42) / 0.24))) * (0.6 + 0.5 * uBass);
+  float neb = fbm3(p * 2.4 + vec2(t * 0.025, 0.0));
+  bg += mix(pal(0.2), pal(0.7), neb) * 0.070 * pow(neb, 1.5) * exp(-length(p) * 1.1) * (0.6 + 0.5 * uEnergy);
+  bg += starDust(p, 58.0, 0.30);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 06 · 원형 링 & 파티클 (ring) ───────────── */
+SCENE_SRC.ring = `
+vec4 scene(vec2 p){
+  float px = 1.0 / uRes.y;
+  float t = uTime;
+  float r = length(p);
+  float th = atan(p.y, p.x);
+  float rot = t * 0.075;
+  float R0 = 0.080 + 0.020 * uBass + 0.010 * uKick;
+  vec3 light = vec3(0.0);
+
+  float tt = (th + rot) / TAU;
+  float bf = fract(tt) * 64.0;
+  int idx = int(floor(bf));
+  float ac = ((float(idx) + 0.5) / 64.0) * TAU - rot;
+  float da = mod(th - ac + PI, TAU) - PI;
+  float v = bandF(float(idx));
+  float vp = peakF(float(idx));
+  float r0 = R0 + 0.024;
+  float br = 0.0068;
+  float r1 = r0 + pow(v, 1.1) * 0.30;
+  float sArc = da * r;
+  float d = sdSeg(vec2(sArc, r), vec2(0.0, r0 + br), vec2(0.0, max(r1 - br, r0 + br + 0.0005)), br);
+  float w = px * 0.9;
+  float fill = smoothstep(w, -w, d);
+  float yN = clamp((r - r0) / max(r1 - r0, 0.001), 0.0, 1.0);
+  vec3 col = pal(0.06 + 0.80 * yN + 0.10 * (float(idx) / 63.0));
+  float strip = exp(-((sArc / (br * 0.42)) * (sArc / (br * 0.42))));
+  vec3 body = mix(col, vec3(1.0), 0.20 * smoothstep(0.58, 1.0, yN)) * (0.86 + 0.36 * yN) + vec3(1.0) * strip * 0.14 * (0.3 + 0.7 * yN);
+  light += body * fill;
+  float dg = max(d, 0.0);
+  light += mix(col, vec3(1.0), 0.1) * (exp(-dg * 150.0) * 0.44 + exp(-dg * 42.0) * 0.11) * (0.55 + 0.6 * yN) * (1.0 - 0.80 * fill);
+  float capOn = smoothstep(0.015, 0.07, vp);
+  float rp = r0 + pow(vp, 1.1) * 0.30 + 0.024;
+  float dcap = sdRoundBox(vec2(sArc, r - rp), vec2(br * 0.96, 0.0052), 0.0052);
+  vec3 capCol = mix(uC2, vec3(1.0), 0.4);
+  light += capCol * (smoothstep(w, -w, dcap) * 1.05 + exp(-max(dcap, 0.0) * 140.0) * 0.36) * capOn;
+
+  float ring = exp(-(((r - R0) / 0.0040) * ((r - R0) / 0.0040)));
+  float halo = exp(-abs(r - R0) * 26.0);
+  vec3 coreCol = mix(pal(0.5), vec3(1.0), 0.55);
+  light += coreCol * ring * (1.35 + 0.85 * uKick);
+  light += pal(0.45) * halo * (0.22 + 0.30 * uBass);
+  float inner = 1.0 - smoothstep(R0 * 0.25, R0, r);
+  light += (pal(0.35) * 0.30 + vec3(0.05, 0.07, 0.13)) * inner * exp(-r * r / (R0 * R0 * 1.05)) * (0.75 + 0.65 * uBass);
+  light += vec3(1.0) * exp(-((r / (R0 * 0.22)) * (r / (R0 * 0.22)))) * (0.75 + 0.65 * uKick);
+  float dash = smoothstep(0.35, 0.6, 0.5 + 0.5 * sin(th * 18.0 - t * 1.1));
+  light += pal(0.72) * exp(-(((r - R0 * 0.62) / 0.0022) * ((r - R0 * 0.62) / 0.0022))) * dash * 0.5;
+  float dr = R0 + 0.300;
+  light += pal(0.35) * exp(-(((r - dr) / 0.0018) * ((r - dr) / 0.0018))) * 0.30 * (0.4 + 0.6 * uMid);
+  float ticks = smoothstep(0.42, 0.58, 0.5 + 0.5 * sin((th + rot * 1.6) * 64.0));
+  light += pal(0.65) * exp(-(((r - dr - 0.007) / 0.0040) * ((r - dr - 0.007) / 0.0040))) * ticks * 0.24 * (0.35 + 0.65 * uMid);
+
+  for(int i = 0; i < 22; i++){
+    float fi = float(i);
+    float h1 = hash11(fi * 7.31 + 1.7);
+    float h2 = hash11(fi * 3.17 + 9.2);
+    float h3 = hash11(fi * 5.53 + 2.9);
+    float age = fract(t * (0.10 + 0.15 * h3) + h1 * 7.0);
+    float pa = h2 * TAU + age * (0.6 + 0.8 * h3) + t * 0.06;
+    float prad = R0 + 0.04 + pow(age, 0.85) * (0.34 + 0.10 * h3);
+    vec2 pos = vec2(cos(pa), sin(pa)) * prad;
+    float sz = 0.0034 + 0.0042 * h3;
+    float d2 = dot(p - pos, p - pos);
+    float br2 = sin(age * PI); br2 *= br2;
+    vec3 pc = mix(pal(fract(h3 + 0.1)), vec3(1.0), 0.5);
+    light += pc * exp(-d2 / (sz * sz)) * br2 * (0.22 + 1.0 * uTreble + 0.8 * uKick) * 1.7;
+  }
+
+  vec3 bg = pal(0.32) * 0.065 * exp(-r * 2.9) * (0.5 + 0.8 * uBass)
+          + pal(0.5 - 0.5 * cos((tt + 0.2) * TAU)) * 0.024 * exp(-r * 1.9) * (0.5 + 0.6 * uEnergy)
+          + starDust(p, 60.0, 0.16);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 07 · 더블 웨이브 리본 (ribbon) ───────────── */
+SCENE_SRC.ribbon = `
+vec4 scene(vec2 p){
+  float t = uTime;
+  vec3 light = vec3(0.0);
+  for(int j = 0; j < 4; j++){
+    float fj = float(j);
+    float tj = t - fj * 0.058;
+    float xj = p.x + fj * 0.011;
+    float u = clamp(xj / 1.6 + 0.5, 0.0, 1.0);
+    float s = bandF(8.0 + u * 48.0);
+    float a1 = 0.118 + 0.092 * uBass + 0.050 * s;
+    float a2 = 0.058 + 0.062 * uMid;
+    float y = 0.015 + a1 * sin(xj * 2.35 + tj * 1.15) + a2 * sin(xj * 4.7 - tj * 0.85 + 1.3)
+            + 0.034 * sin(xj * 1.05 + tj * 0.5 + 0.4) * (0.45 + s);
+    float tw = sin(xj * 2.1 + tj * 0.9);
+    float thick = (0.0068 + 0.0058 * (0.5 + 0.5 * tw)) * (0.72 + 0.45 * uBass);
+    float d = p.y - y;
+    float wgt = pow(0.40, fj);
+    vec3 col = pal(0.05 + 0.38 * (xj / 1.6 + 0.5) + 0.10 * sin(tj * 0.4));
+    float crest = 0.55 + 0.45 * sin(xj * 2.35 + tj * 1.15 + 1.5708);
+    float g1 = exp(-d * d / (thick * thick * 8.0));
+    float g2 = exp(-d * d / (thick * thick));
+    float g3 = exp(-d * d / (thick * thick * 0.14));
+    light += wgt * (col * g1 * 0.27 + col * g2 * 0.62 * crest + mix(col, vec3(1.0), 0.72) * g3 * 0.92) * (0.85 + 0.4 * uBass);
+    float strand = 0.75 + 0.25 * sin(d / max(thick, 0.001) * 9.0 + tj * 2.0);
+    light += wgt * col * g2 * strand * 0.12;
+  }
+  for(int j = 0; j < 4; j++){
+    float fj = float(j);
+    float tj = t - fj * 0.062;
+    float yj = p.y + fj * 0.011;
+    float u = clamp(yj / 1.0 + 0.5, 0.0, 1.0);
+    float s = bandF(16.0 + u * 40.0);
+    float b1 = 0.205 + 0.150 * uMid + 0.070 * s;
+    float x0 = -0.085 + b1 * sin(yj * 3.1 - tj * 1.0 + 0.8)
+             + 0.085 * sin(yj * 6.3 + tj * 1.35 + 0.4) * (0.4 + 0.6 * uTreble);
+    float tw = sin(yj * 2.8 - tj * 0.8 + 1.0);
+    float thick = (0.0060 + 0.0052 * (0.5 + 0.5 * tw)) * (0.72 + 0.42 * uMid);
+    float d = p.x - x0;
+    float wgt = pow(0.40, fj);
+    vec3 col = pal(clamp(0.56 + 0.36 * (0.5 - yj) + 0.08 * sin(tj * 0.3), 0.0, 0.97));
+    float crest = 0.55 + 0.45 * sin(yj * 3.1 - tj * 1.0 + 0.8 + 1.5708);
+    float g1 = exp(-d * d / (thick * thick * 8.0));
+    float g2 = exp(-d * d / (thick * thick));
+    float g3 = exp(-d * d / (thick * thick * 0.14));
+    light += wgt * (col * g1 * 0.25 + col * g2 * 0.58 * crest + mix(col, vec3(1.0), 0.72) * g3 * 0.85) * (0.85 + 0.38 * uMid);
+  }
+  light += starDust(p, 26.0, 0.22) * (0.6 + 0.7 * uTreble);
+  vec3 bg = pal(0.42) * 0.070 * exp(-length(p * vec2(0.58, 1.15)) * 2.3) * (0.5 + 0.7 * uEnergy)
+          + pal(0.78) * 0.040 * exp(-length(p * vec2(0.9, 0.75)) * 2.6) * (0.45 + 0.6 * uBass)
+          + starDust(p, 48.0, 0.16);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 08 · 오실로스코프 네온 (scope · trail) ───────────── */
+SCENE_SRC.scope = `
+vec3 scene(vec2 p){
+  float px = 1.0 / uRes.y;
+  float W = 1.44;
+  vec3 light = vec3(0.0);
+  float amp = 0.235 * (0.82 + 0.42 * uBass);
+  float inX = smoothstep(W * 0.5 + 0.004, W * 0.5 - 0.02, abs(p.x));
+  float u = clamp(p.x / W + 0.5, 0.0, 1.0);
+  float wi = u * 255.0;
+  float y1 = waveF(wi) * amp;
+  float dw = (waveF(min(wi + 2.5, 255.0)) - waveF(max(wi - 2.5, 0.0))) * amp;
+  float slope = dw / ((5.0 / 255.0) * W);
+  float d1 = p.y - y1;
+  float perp1 = abs(d1) / sqrt(1.0 + slope * slope);
+  float th1 = 0.0021 + 0.0005 * uBass;
+  float core1 = exp(-perp1 * perp1 / (2.0 * th1 * th1));
+  float mid1 = exp(-perp1 * perp1 / (2.0 * (th1 * 3.8) * (th1 * 3.8)));
+  float glow1 = exp(-perp1 * perp1 / (2.0 * (th1 * 13.0) * (th1 * 13.0)));
+  vec3 colA = pal(0.08 + 0.80 * u);
+  float inten = 0.62 + 0.55 * uEnergy + 0.35 * uKick;
+  light += (mix(colA, vec3(1.0), 0.82) * core1 * 1.6 + colA * mid1 * 0.50 + colA * glow1 * 0.03) * inten * (0.25 + 0.75 * inX);
+  float wi2 = fract(u * 0.92 + 0.11) * 255.0;
+  float y2 = waveF(wi2) * amp * 0.62 + 0.07;
+  float d2 = p.y - y2;
+  float core2 = exp(-d2 * d2 / (2.0 * (th1 * 1.3) * (th1 * 1.3)));
+  float glow2 = exp(-d2 * d2 / (2.0 * (th1 * 7.0) * (th1 * 7.0)));
+  vec3 colB = pal(0.62 + 0.30 * u);
+  light += (colB * core2 * 0.46 + colB * glow2 * 0.045) * (0.5 + 0.5 * uMid) * (0.25 + 0.75 * inX);
+  float gx = abs(fract(p.x / 0.10 + 0.5) - 0.5) * 0.10;
+  float gy = abs(fract(p.y / 0.10 + 0.5) - 0.5) * 0.10;
+  float lw = px * 0.85;
+  float grid = exp(-gx * gx / (lw * lw)) + exp(-gy * gy / (lw * lw));
+  float frameMask = smoothstep(W * 0.5 + 0.03, W * 0.5 + 0.005, abs(p.x)) * smoothstep(0.365, 0.345, abs(p.y));
+  light += pal(0.55) * grid * frameMask * 0.050;
+  float axis = exp(-p.y * p.y / (lw * lw * 1.6)) + exp(-p.x * p.x / (lw * lw * 1.6));
+  light += pal(0.55) * axis * frameMask * 0.075 * (0.6 + 0.5 * uMid);
+  float bx = abs(abs(p.x) - W * 0.5);
+  float by = abs(abs(p.y) - 0.36);
+  float bd = min(bx, by);
+  float borderMask = step(abs(p.x), W * 0.5 + 0.003) * step(abs(p.y), 0.363);
+  light += pal(0.4) * exp(-bd / (px * 1.6)) * borderMask * 0.32;
+  return light;
+}
+`;
+
+/* ───────────── 09 · 프리즘 셰이더 (prism · trail) ───────────── */
+SCENE_SRC.prism = `
+vec3 scene(vec2 p){
+  float t = uTime;
+  float px = 1.0 / uRes.y;
+  vec3 light = vec3(0.0);
+  float r = length(p);
+  float th = atan(p.y, p.x) + t * 0.18;
+  float K = 6.0;
+  float seg = TAU / K;
+  float a = mod(th, seg);
+  a = abs(a - seg * 0.5);
+  vec2 q = vec2(r * cos(a), r * sin(a));
+
+  float hue = fract(r * 1.22 - t * 0.045 + a * 0.30);
+  vec3 baseCol = pal(hue);
+
+  // harmonic filament lattice (folded cartesian)
+  float f1 = sin(q.x * 25.0 + t * 1.05 + 2.0 * sin(q.y * 11.0 - t * 0.65));
+  float f2 = sin(q.y * 29.0 - t * 0.85 + 1.8 * sin(q.x * 8.0 + t * 0.55));
+  float l1 = exp(-((f1 / 0.16) * (f1 / 0.16)));
+  float l2 = exp(-((f2 / 0.16) * (f2 / 0.16)));
+  float lat = max(l1, l2) + 0.35 * l1 * l2;
+  light += baseCol * lat * exp(-r * 1.9) * smoothstep(0.025, 0.09, r) * (0.55 + 0.55 * uMid + 0.25 * uKick) * 0.95;
+
+  // receding tunnel rings
+  float rr = r + 0.022 * sin(a * 14.0 + t * 0.8);
+  float rp = rr * 8.5 - t * 1.35 + 0.4 * sin(t * 0.5);
+  float rf = fract(rp);
+  float ringLine = exp(-((min(rf, 1.0 - rf) * 7.0) * (min(rf, 1.0 - rf) * 7.0)));
+  float ringBand = bandF(fract(rr * 1.3 + t * 0.03) * 63.0);
+  vec3 ringCol = pal(fract(rp * 0.11 + t * 0.04 + r * 0.55));
+  light += ringCol * ringLine * (0.20 + 0.55 * ringBand + 0.25 * uBass) * smoothstep(0.02, 0.10, r) * exp(-r * 0.95) * 0.85;
+
+  // spectrum petals (angular band mapping inside the wedge)
+  float af = a / (seg * 0.5);
+  float bandEl = bandF(af * 63.0);
+  float Rc = 0.145 + 0.175 * bandEl + 0.045 * sin(af * PI);
+  float dp = r - Rc;
+  float petal = exp(-((dp / 0.0065) * (dp / 0.0065)));
+  float petalGlow = exp(-((dp / 0.030) * (dp / 0.030)));
+  vec3 petalCol = pal(0.14 + 0.72 * af + 0.06 * sin(t * 0.4));
+  light += (mix(petalCol, vec3(1.0), 0.62) * petal * 1.15 + petalCol * petalGlow * 0.34) * (0.55 + 0.75 * bandEl + 0.25 * uKick);
+
+  // inner harmonic ring accents
+  float r2 = sin(r * 42.0 - t * 2.0 + sin(a * 24.0 + t) * 1.5);
+  light += baseCol * exp(-((r2 / 0.22) * (r2 / 0.22))) * smoothstep(0.10, 0.02, r) * 0.55 * (0.5 + 0.7 * uBass);
+
+  // heart bloom
+  float core = exp(-pow(r / 0.038, 1.6) * 2.2);
+  light += mix(pal(0.32), vec3(1.0), 0.72) * core * (1.15 + 0.8 * uKick);
+  light += pal(0.5) * exp(-r * 8.0) * 0.26 * (0.55 + 0.55 * uBass);
+  return light;
+}
+`;
+
+/* ───────────── 10 · 스타필드 워프 (warp) ───────────── */
+SCENE_SRC.warp = `
+vec3 warpLayer(vec2 p, float NA, float depthScale, float speedMul, float seed){
+  float r = length(p);
+  float ang = atan(p.y, p.x) / TAU;
+  float aU = (ang + 0.5) * NA;
+  float aCell = floor(aU);
+  float aF = fract(aU);
+  float dU = pow(r + 0.004, 0.60) * depthScale - uWarpPhase * speedMul * (0.78 + 0.44 * hash21(vec2(aCell, seed + 5.0))) - hash21(vec2(aCell, seed)) * 61.0;
+  float dCell = floor(dU);
+  float dF = fract(dU);
+  float id1 = hash21(vec2(aCell * 1.7 + seed, dCell * 1.3 + seed * 0.5 + 4.0));
+  float present = step(0.80, id1);
+  float daOff = 0.3 + 0.4 * hash21(vec2(aCell + 13.0 + seed, dCell + 7.0 + seed));
+  float angProf = exp(-(((aF - daOff) / 0.055) * ((aF - daOff) / 0.055)));
+  float headPos = 0.5 + 0.12 * hash21(vec2(aCell + seed, dCell + 17.0));
+  float spread = 0.25 + 0.17 * uBass;
+  float radialProf = exp(-(((dF - headPos) / spread) * ((dF - headPos) / spread))) * smoothstep(0.02, 0.42, dF) * (1.0 - smoothstep(0.74, 0.99, dF));
+  float br = 0.35 + 0.65 * hash21(vec2(aCell + 23.0 + seed, dCell + 11.0));
+  float hue = fract(hash21(vec2(aCell + 5.0 + seed, dCell + 3.0)) + seed * 0.13 + r * 0.45);
+  vec3 col = mix(pal(hue), vec3(1.0), 0.58);
+  float rmask = smoothstep(0.02, 0.12, r) * smoothstep(1.05, 0.72, r);
+  return col * angProf * radialProf * present * br * rmask * (1.0 + 0.55 * uKick);
+}
+
+vec4 scene(vec2 p){
+  float t = uTime;
+  float r = length(p);
+  float th = atan(p.y, p.x);
+  vec3 light = vec3(0.0);
+  light += warpLayer(p, 78.0, 19.0, 1.00, 0.0);
+  light += warpLayer(p, 116.0, 25.0, 1.34, 17.0);
+  light += warpLayer(p, 54.0, 14.0, 0.74, 41.0);
+  light *= 1.6;
+  float core = exp(-pow(r / 0.055, 1.5) * 2.4);
+  light += mix(pal(0.5), vec3(1.0), 0.78) * core * (1.05 + 0.55 * uBass);
+  light += pal(0.45) * exp(-r * 4.2) * 0.34 * (0.5 + 0.8 * uBass);
+  float rays = pow(0.5 + 0.5 * sin(th * 26.0 + t * 1.4 + 2.0 * sin(th * 7.0 + t * 0.5)), 3.0);
+  light += pal(0.62) * rays * exp(-r * 5.5) * 0.34 * (0.5 + 0.8 * uEnergy);
+  float neb = fbm3(p * 2.1 + vec2(t * 0.012, 0.0));
+  vec3 bg = mix(pal(0.12), pal(0.78), neb) * 0.105 * pow(neb, 1.7) * exp(-r * 0.85) * (0.55 + 0.5 * uBass);
+  bg += starDust(p, 44.0, 0.15);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 11 · 은하 소용돌이 (vortex) ───────────── */
+SCENE_SRC.vortex = `
+vec4 scene(vec2 p){
+  float t = uTime;
+  float r = length(p);
+  float th = atan(p.y, p.x);
+  vec3 light = vec3(0.0);
+  float core = exp(-pow(r / 0.085, 1.5) * 2.0);
+  light += mix(pal(0.05), vec3(1.0), 0.74) * core * (1.15 + 0.75 * uBass);
+  light += pal(0.18) * exp(-((r / 0.15) * (r / 0.15))) * 0.36 * (0.5 + 0.7 * uBass);
+  float sw = 2.0 * th - 5.1 * log(r + 0.055) + t * 0.42;
+  float arms = pow(0.5 + 0.5 * sin(sw), 4.0);
+  float cloud = fbm3(vec2(cos(sw), sin(sw)) * 1.4 + r * 3.2 + vec2(t * 0.05, 0.0));
+  float armZone = smoothstep(0.045, 0.15, r) * exp(-r * 2.2);
+  vec3 armCol = pal(fract(0.20 + r * 1.0 + t * 0.028));
+  light += armCol * arms * armZone * (0.45 + 0.75 * cloud) * (0.62 + 1.0 * uMid) * 1.75;
+  float rw = r + 0.010 * sin(th * 2.0 - r * 9.0 + t * 0.8);
+  float rr0 = 0.112;
+  float drr = 0.0178;
+  float ringIdx = (rw - rr0) / drr;
+  if(ringIdx > 0.0 && ringIdx < 32.0){
+    float ri = floor(ringIdx);
+    float v = bandF(ri * 2.0 + 1.0);
+    float rc = rr0 + (ri + 0.5) * drr;
+    float wR = 0.0014 + 0.0048 * v;
+    float lineR = exp(-(((rw - rc) / wR) * ((rw - rc) / wR)));
+    float shimmer = 0.72 + 0.28 * sin(th * 3.0 - t * 1.1 + ri * 0.7);
+    vec3 rcCol = pal(fract(0.08 + (ri / 32.0) * 0.84 + 0.05 * sin(t * 0.3)));
+    light += rcCol * lineR * (0.14 + 1.15 * v) * shimmer * smoothstep(0.09, 0.16, r) * 0.9;
+  }
+  for(int i = 0; i < 16; i++){
+    float fi = float(i);
+    float h1 = hash11(fi * 4.13 + 0.7);
+    float h2 = hash11(fi * 9.71 + 3.3);
+    float h3 = hash11(fi * 2.57 + 8.1);
+    float rad = 0.10 + 0.50 * h1;
+    float spin = t * (0.09 + 0.16 * h3) / (0.35 + rad * 2.2);
+    float pa = h2 * TAU + spin;
+    vec2 pos = vec2(cos(pa), sin(pa)) * rad;
+    float sz = 0.0028 + 0.0036 * h3;
+    float d2 = dot(p - pos, p - pos);
+    float tw = 0.55 + 0.45 * sin(t * (1.5 + 3.0 * h1) + h2 * 30.0);
+    light += mix(pal(fract(h3 + 0.2)), vec3(1.0), 0.55) * exp(-d2 / (sz * sz)) * tw * (0.45 + 0.55 * uTreble + 0.4 * uKick) * 1.35;
+  }
+  vec3 bg = pal(0.4) * 0.070 * exp(-r * 2.3) * (0.5 + 0.8 * uBass)
+          + pal(0.15) * 0.040 * exp(-((r / 0.32) * (r / 0.32))) * (0.6 + 0.5 * uMid)
+          + starDust(p, 36.0, 0.22);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 12 · 에지 앰비언트 (edge) ───────────── */
+SCENE_SRC.edge = `
+float eTri(float x){ return 1.0 - abs(2.0 * fract(x) - 1.0); }
+vec3 ePal(float x){ return pal(eTri(x)); }
+vec3 edgeFlow(float d, float a, float seed, float spec, float t, float bs, float kk){
+  // 안쪽으로 밀려드는 볼류메트릭 빛기둥(플룸)
+  float n1 = fbm3(vec2(a * 3.0 + seed * 13.1 + t * 0.06, d * 2.6 - t * 0.24 + seed * 4.0));
+  float n2 = fbm3(vec2(a * 7.5 - seed * 7.7, d * 5.0 - t * 0.42 + seed * 2.0));
+  float plume = smoothstep(0.30, 0.78, 0.58 * n1 + 0.42 * n2);
+  // 베이스에 맞춰 안쪽 깊이(sig)가 숨쉬듯 넓어진다 — 화면 안쪽 25~45%까지 번짐
+  float breath = 0.5 + 0.5 * sin(t * 1.65 + seed * 1.7);
+  float sig = 0.105 + 0.035 * spec + 0.060 * bs + 0.020 * breath + 0.025 * kk;
+  float wide = exp(-d / sig);
+  float mid = exp(-d / (sig * 0.44));
+  float core = exp(-d / (0.016 + 0.010 * spec + 0.014 * bs + 0.012 * kk));
+  float edgeLine = exp(-pow((d - 0.0045) / 0.0032, 2.0)) * (0.55 + 0.70 * spec + 0.55 * kk);
+  // 안쪽으로 흐르는 잔물결·필라멘트 커튼·펄스 서지
+  float rip = pow(0.5 + 0.5 * sin(d * 34.0 - t * 2.6 + n1 * 7.0 + seed * 2.0), 3.0);
+  float fil = pow(clamp(1.0 - abs(2.0 * n2 - 1.0), 0.0, 1.0), 4.0);
+  float wf = pow(0.5 + 0.5 * sin(d * 21.0 - t * 2.2 + n1 * 5.0 + seed), 3.0);
+  float ph = fract(t * 0.26 + seed * 0.23);
+  float sx = (d - ph * 0.60) / (0.040 + 0.030 * ph);
+  float surge = exp(-sx * sx) * (1.0 - ph) * (0.30 + 0.70 * bs + 1.00 * kk);
+  vec3 cA = ePal(a * 0.42 + seed * 0.23 + t * 0.016);
+  vec3 cB = ePal(a * 0.42 + seed * 0.23 + t * 0.016 + 0.20);
+  vec3 col = cA * edgeLine * 0.85;
+  col += cA * core * (0.50 + 0.55 * spec + 0.55 * bs) * 0.55;
+  col += mix(cA, cB, 0.55 * plume) * mid * (0.22 + 0.75 * plume + 0.35 * fil) * (0.52 + 0.40 * spec + 0.60 * bs) * 0.75;
+  col += cB * wide * (0.16 + 0.72 * plume * (0.55 + 0.45 * rip) + 0.45 * fil * (0.45 + 0.55 * rip)) * (0.50 + 0.36 * spec + 0.55 * bs) * 1.00;
+  col += mix(cB, cA, 0.35) * wf * wide * (0.55 + 0.55 * bs + 0.45 * kk) * 0.62;
+  col += mix(cB, cA, 0.5) * surge * (mid * 0.85 + wide * 0.55);
+  return col;
+}
+vec3 eCorner(vec2 p, vec2 c, float seed, float t, float bs, float kk){
+  float d = length(p - c);
+  float n = fbm3(vec2(d * 5.0 - t * 0.5 + seed * 3.0, seed * 3.1 + t * 0.07));
+  float halo = exp(-d / (0.150 + 0.075 * bs + 0.030 * kk)) * (0.35 + 0.75 * n);
+  float inner = exp(-d / 0.045) * (0.45 + 0.55 * n);
+  vec3 c0 = ePal(0.10 + seed * 0.27 + t * 0.03);
+  vec3 c1 = ePal(0.36 + seed * 0.27 + t * 0.03);
+  return mix(c0, c1, clamp(d * 2.2, 0.0, 1.0)) * (halo * (0.32 + 0.42 * bs + 0.50 * kk) * 0.90 + inner * 0.42);
+}
+float edgeBand(float u, float t){
+  float uu = fract(u + t * 0.04);
+  float tri = 1.0 - abs(2.0 * uu - 1.0);
+  float bi = tri * 59.0 + 2.0;
+  return 0.25 * bandF(bi - 2.5) + 0.5 * bandF(bi) + 0.25 * bandF(bi + 2.5);
+}
+vec4 scene(vec2 p){
+  float t = uTime;
+  float kk = uKick;
+  float bs = clamp(uBass, 0.0, 1.0);
+  float hw = uAspect * 0.5;
+  float uX = clamp(p.x / uAspect + 0.5, 0.0, 1.0);
+  float uY = clamp(p.y + 0.5, 0.0, 1.0);
+  float dL = p.x + hw, dR = hw - p.x, dB = p.y + 0.5, dT = 0.5 - p.y;
+  float sB = edgeBand(uX, t);
+  float sT = edgeBand(1.0 - uX, t + 0.35);
+  float sL = edgeBand(uY, t + 0.70);
+  float sR = edgeBand(1.0 - uY, t + 1.05);
+  vec3 light = vec3(0.0);
+  light += edgeFlow(dB, uX, 0.00, sB, t, bs, kk);
+  light += edgeFlow(dT, 1.0 - uX, 1.00, sT, t, bs, kk);
+  light += edgeFlow(dL, uY, 2.00, sL, t, bs, kk);
+  light += edgeFlow(dR, 1.0 - uY, 3.00, sR, t, bs, kk);
+  // 네 모서리의 큰 빛무리
+  light += eCorner(p, vec2(-hw, 0.5), 0.0, t, bs, kk);
+  light += eCorner(p, vec2(hw, 0.5), 1.0, t, bs, kk);
+  light += eCorner(p, vec2(-hw, -0.5), 2.0, t, bs, kk);
+  light += eCorner(p, vec2(hw, -0.5), 3.0, t, bs, kk);
+  // 중앙까지 스며드는 은은한 베일
+  light += pal(0.5) * exp(-length(p * vec2(0.55, 1.10)) * 1.9) * 0.028 * (0.45 + 0.80 * bs + 0.5 * kk);
+  vec3 bg = pal(0.5) * 0.040 * exp(-length(p * vec2(0.6, 1.0)) * 2.2) * (0.5 + 0.5 * bs)
+          + pal(0.2) * 0.020 * exp(-length(p * vec2(0.5, 1.2)) * 2.4) * (0.5 + 0.5 * uMid)
+          + starDust(p, 50.0, 0.12);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 13 · 사이키 레이저 쇼 (laser) ───────────── */
+SCENE_SRC.laser = `
+vec3 lzBeam(vec2 p, vec2 o, float ang, vec3 col, float inten, float haze, float w){
+  vec2 d = vec2(cos(ang), sin(ang));
+  vec2 pa = p - o;
+  float along = dot(pa, d);
+  float perp = abs(pa.x * d.y - pa.y * d.x);
+  float startFade = smoothstep(0.0, 0.020, along);
+  float distFade = exp(-max(along, 0.0) * 0.78);
+  // 면도날 같은 흰 레이저 코어 + 다층 블룸(핫코어 → 채도 헤일로 → 대기 산란)
+  float core  = exp(-(perp * perp) / (0.0017 * 0.0017 * w * w));
+  float hot   = exp(-(perp * perp) / (0.0062 * 0.0062 * w * w));
+  float halo1 = exp(-perp / (0.017 * w)) * 0.48;
+  float halo2 = exp(-perp / (0.046 * w)) * 0.20;
+  float halo3 = exp(-perp / (0.130 * w)) * 0.085 * haze;
+  vec3 c = col * (core * 1.12 + hot * 0.62 + halo1 + halo2 + halo3);
+  c += vec3(1.0) * core * 0.38;
+  return c * startFade * distFade * inten;
+}
+vec3 lzRig(vec2 p, vec2 o, vec3 col, float inten){
+  float d = length(p - o);
+  return col * (exp(-d * 44.0) * 1.6 + exp(-d * 12.0) * 0.30 + exp(-d * 4.2) * 0.07) * inten
+       + vec3(1.0) * exp(-d * 130.0) * 0.55 * inten;
+}
+vec3 lzFlare(vec2 p, vec2 hp, vec3 col, float inten){
+  float d = length(p - hp);
+  return col * (exp(-d * 80.0) * 1.55 + exp(-d * 19.0) * 0.55 + exp(-d * 5.2) * 0.14) * inten
+       + vec3(1.0) * exp(-d * 190.0) * 0.55 * inten;
+}
+void lzFloorHit(inout vec3 l, vec2 p, vec2 o, float ang, vec3 col, float inten){
+  float dy = sin(ang);
+  if(dy < -0.15){
+    float th = (-0.455 - o.y) / dy;
+    vec2 hp = o + vec2(cos(ang), dy) * th;
+    if(abs(hp.x) < uAspect * 0.56){
+      l += lzFlare(p, hp, col, inten);
+    }
+  }
+}
+void lzWallHit(inout vec3 l, vec2 p, vec2 o, float ang, float xw, vec3 col, float inten){
+  float dx = cos(ang);
+  if(abs(dx) > 0.12){
+    float th = ((dx > 0.0 ? xw : -xw) - o.x) / dx;
+    if(th > 0.15){
+      vec2 hp = o + vec2(dx, sin(ang)) * th;
+      if(abs(hp.y) < 0.50){
+        l += lzFlare(p, hp, col, inten * exp(-th * 0.25));
+      }
+    }
+  }
+}
+/* 패턴 A — 팬 스프레드/클로즈: 세 리그의 부채꼴이 베이스에 맞춰 활짝 폈다 오므라든다 */
+vec3 lzFan(vec2 p, float t, float kk, float bs, float md, float tr, float haze, vec3 cA, vec3 cB, vec3 cC, vec3 cW, float hw){
+  vec3 l = vec3(0.0);
+  float rx = min(0.62, hw * 0.82);
+  vec2 oL = vec2(-rx, 0.40), oR = vec2(rx, 0.40), oC = vec2(0.0, 0.43);
+  float pulse = 0.58 + 0.55 * bs + 1.35 * kk + 0.25 * tr;
+  float fan = 0.18 + 0.62 * (0.5 + 0.5 * sin(t * 0.85 - 1.5708)) + 0.30 * bs + 0.22 * kk;
+  for(int i = 0; i < 5; i++){
+    float fi = float(i) - 2.0;
+    float chase = 0.62 + 0.38 * sin(t * 2.1 + fi * 1.25);
+    float aL = -PI * 0.5 + 0.62 + fi * fan * 0.34 + 0.05 * sin(t * 1.7 + fi);
+    float aR = -PI * 0.5 - 0.62 - fi * fan * 0.34 - 0.05 * sin(t * 1.7 + fi + 1.0);
+    float aC = -PI * 0.5 + fi * fan * 0.26 + 0.06 * sin(t * 1.3 + fi * 1.7);
+    vec3 colL = mix(cA, cB, fract(0.18 + fi * 0.13));
+    vec3 colR = mix(cB, cC, fract(0.18 + fi * 0.13));
+    vec3 colC = mix(cW, cC, fract(0.40 + fi * 0.11));
+    l += lzBeam(p, oL, aL, colL, pulse * (0.70 + 0.40 * chase), haze, 1.0);
+    l += lzBeam(p, oR, aR, colR, pulse * (0.70 + 0.40 * chase), haze, 1.0);
+    l += lzBeam(p, oC, aC, colC, pulse * (0.62 + 0.35 * chase), haze, 0.9);
+    lzFloorHit(l, p, oC, aC, colC, pulse * 0.85 * chase);
+  }
+  l += lzRig(p, oL, cA, pulse);
+  l += lzRig(p, oR, cC, pulse);
+  l += lzRig(p, oC, cB, pulse * 0.9);
+  return l;
+}
+/* 패턴 B — 아레나 시저 빔: 좌우 벽 리그에서 수평으로 가로지르며 X자로 엇갈린다 */
+vec3 lzScissor(vec2 p, float t, float kk, float bs, float md, float tr, float haze, vec3 cA, vec3 cB, vec3 cC, vec3 cW, float hw){
+  vec3 l = vec3(0.0);
+  float xw = min(0.90, hw * 0.94);
+  float pulse = 0.64 + 0.50 * bs + 1.45 * kk + 0.22 * md;
+  for(int i = 0; i < 3; i++){
+    float fi = float(i);
+    vec2 oL = vec2(-xw, 0.26 - fi * 0.26);
+    vec2 oR = vec2(xw, 0.26 - fi * 0.26);
+    float sw = 0.46 * sin(t * (0.85 + fi * 0.13) + fi * 1.1) + 0.26 * sin(t * 1.9 + fi * 2.3) + kk * 0.18 * sin(fi + 1.0);
+    float aL = sw + 0.05 * (fi - 1.0);
+    float aR = PI - sw * 0.92 - 0.055 * (fi - 1.0);
+    float ch = 0.62 + 0.38 * sin(t * 2.4 + fi * 2.1);
+    vec3 colL = mix(cA, cW, fract(fi * 0.33 + 0.10));
+    vec3 colR = mix(cB, cC, fract(fi * 0.29 + 0.20));
+    l += lzBeam(p, oL, aL, colL, pulse * ch, haze, 1.1);
+    l += lzBeam(p, oR, aR, colR, pulse * (1.25 - 0.45 * ch), haze, 1.1);
+    l += lzRig(p, oL, cW, pulse * ch * 0.9);
+    l += lzRig(p, oR, cC, pulse * 0.9);
+    lzWallHit(l, p, oL, aL, xw, colL, pulse * ch * 0.95);
+    lzWallHit(l, p, oR, aR, xw, colR, pulse * 0.95);
+  }
+  return l;
+}
+/* 패턴 C — 스위핑 터널 + 리퀴드 스카이 시트: 원근 터널 링이 지나가고 상단 광막이 물결친다 */
+vec3 lzTunnel(vec2 p, float t, float kk, float bs, float md, float tr, float haze, vec3 cA, vec3 cB, vec3 cC, vec3 cW, float hw){
+  vec3 l = vec3(0.0);
+  float pulse = 0.58 + 0.50 * bs + 1.25 * kk + 0.30 * tr;
+  vec2 vp = vec2(0.0, 0.03);
+  for(int i = 0; i < 10; i++){
+    float fi = float(i);
+    float ang = fi * TAU / 10.0 + t * 0.50 + 0.24 * sin(t * 0.9 + fi * 1.7);
+    float along = max(dot(p - vp, vec2(cos(ang), sin(ang))), 0.0);
+    float ringsAlong = 0.42 + 0.58 * pow(0.5 + 0.5 * cos(along * 30.0 - t * 6.5), 2.0);
+    vec3 col = mix(cA, cB, fract(fi * 0.137));
+    l += lzBeam(p, vp, ang, col, pulse * ringsAlong * 0.95, haze, 1.0);
+  }
+  float rv = length(p - vp);
+  float tunRing = pow(0.5 + 0.5 * cos(rv * 30.0 - t * 6.5), 5.0) * exp(-rv * 2.4);
+  l += mix(cB, cW, 0.35) * tunRing * pulse * 0.75;
+  // 리퀴드 스카이 — 상단에서 흐물흐물 물결치는 광막 시트
+  vec2 oT = vec2(0.0, 0.44);
+  float sheet = 0.55 + 0.45 * sin(t * 1.25);
+  for(int i = 0; i < 7; i++){
+    float fi = float(i) - 3.0;
+    float ang = -PI * 0.5 + fi * (0.15 + 0.06 * sheet) + 0.36 * sin(t * 1.15 + fi * 0.65) + 0.10 * fi * sin(t * 0.62);
+    vec3 col = mix(cC, cW, fract(0.15 + (fi + 3.0) * 0.14));
+    l += lzBeam(p, oT, ang, col, (pulse * 0.72 + 0.30 * md) * (0.65 + 0.35 * sin(t * 2.0 + fi * 0.9)), haze, 0.85);
+  }
+  l += lzRig(p, vp, cA, pulse * 0.55);
+  l += lzRig(p, oT, cW, pulse * 0.85);
+  return l;
+}
+/* 패턴 D — 리듬 프로펠러: 중앙·좌·우 리그의 날개 빔이 반대 방향으로 휙휙 회전 */
+vec3 lzProp(vec2 p, float t, float kk, float bs, float md, float tr, float haze, vec3 cA, vec3 cB, vec3 cC, vec3 cW, float hw){
+  vec3 l = vec3(0.0);
+  float rx = min(0.60, hw * 0.80);
+  vec2 oC = vec2(0.0, 0.05), oL = vec2(-rx, -0.08), oR = vec2(rx, -0.08);
+  float pulse = 0.60 + 0.50 * bs + 1.35 * kk + 0.30 * tr;
+  float spd = 1.0 + 0.7 * md + 0.45 * kk;
+  for(int i = 0; i < 4; i++){
+    float fi = float(i);
+    float rot = t * (0.85 + fi * 0.26) * spd + fi * 1.37 + kk * 0.30 * (mod(fi, 2.0) * 2.0 - 1.0);
+    vec3 c1 = mix(cA, cB, fract(fi * 0.27));
+    vec3 c2 = mix(cB, cW, fract(fi * 0.31));
+    float b1 = 0.68 + 0.32 * sin(t * 2.2 + fi);
+    float b2 = 0.68 + 0.32 * sin(t * 2.2 + fi + 1.6);
+    l += lzBeam(p, oC, rot, c1, pulse * b1, haze, 1.0);
+    l += lzBeam(p, oC, rot + PI, c2, pulse * b2, haze, 1.0);
+  }
+  for(int i = 0; i < 3; i++){
+    float fi = float(i);
+    float rot = -t * (1.05 + fi * 0.22) * spd + fi * TAU / 3.0;
+    vec3 colL = mix(cA, cC, fract(fi * 0.33));
+    vec3 colR = mix(cC, cB, fract(fi * 0.29 + 0.30));
+    l += lzBeam(p, oL, rot, colL, pulse * 0.82, haze, 0.9);
+    l += lzBeam(p, oR, PI + rot * 0.92, colR, pulse * 0.82, haze, 0.9);
+  }
+  l += lzRig(p, oC, cB, pulse);
+  l += lzRig(p, oL, cA, pulse * 0.8);
+  l += lzRig(p, oR, cC, pulse * 0.8);
+  return l;
+}
+vec4 scene(vec2 p){
+  float t = uTime;
+  float kk = uKick;
+  float bs = clamp(uBass, 0.0, 1.0);
+  float md = clamp(uMid, 0.0, 1.0);
+  float tr = clamp(uTreble, 0.0, 1.0);
+  float haze = 0.55 + 0.95 * fbm3(p * 2.9 + vec2(t * 0.07, -t * 0.045));
+  vec3 cA = pal(0.02), cB = pal(0.52), cC = pal(0.80), cW = pal(0.28);
+  float hw = uAspect * 0.5;
+
+  // 6.5초 프레이즈마다 패턴이 부드럽게 크로스페이드된다 (팬 → 시저 → 터널/리퀴드 → 프로펠러)
+  float cp = t / 6.5;
+  int curI = int(mod(floor(cp), 4.0));
+  int prevI = int(mod(floor(cp) + 3.0, 4.0));
+  float wc = smoothstep(0.0, 0.16, fract(cp));
+  vec3 light = vec3(0.0);
+  for(int i = 0; i < 4; i++){
+    float w = 0.0;
+    if(i == curI) w += wc;
+    if(i == prevI) w += 1.0 - wc;
+    if(w > 0.004){
+      if(i == 0) light += w * lzFan(p, t, kk, bs, md, tr, haze, cA, cB, cC, cW, hw);
+      else if(i == 1) light += w * lzScissor(p, t, kk, bs, md, tr, haze, cA, cB, cC, cW, hw);
+      else if(i == 2) light += w * lzTunnel(p, t, kk, bs, md, tr, haze, cA, cB, cC, cW, hw);
+      else light += w * lzProp(p, t, kk, bs, md, tr, haze, cA, cB, cC, cW, hw);
+    }
+  }
+  // 대기 산란 + 무대 바닥 반사 + 렌즈 블룸 베일
+  float pulseG = 0.55 + 0.5 * bs + 1.2 * kk + 0.25 * tr;
+  vec3 bg = pal(0.5) * 0.040 * exp(-length(p * vec2(0.55, 1.15)) * 1.5) * (0.5 + 0.6 * bs)
+          + pal(0.12) * 0.042 * exp(-max(p.y + 0.48, 0.0) * 3.4) * (0.45 + 0.9 * haze) * (0.5 + 0.6 * md)
+          + pal(0.62) * 0.028 * exp(-length(p * vec2(0.45, 1.35)) * 2.2) * pulseG * 0.6;
+  float hz = fbm3(p * 1.7 + vec2(t * 0.05, t * 0.03));
+  bg += pal(fract(0.3 + t * 0.02)) * 0.055 * hz * hz * pulseG * exp(-length(p * vec2(0.40, 1.05)) * 1.1);
+  // 바닥 임팩트 글로우 라인
+  bg += cW * 0.10 * exp(-abs(p.y + 0.452) * 90.0) * (0.25 + 0.55 * bs + 1.2 * kk) * (0.45 + 0.55 * pow(0.5 + 0.5 * sin(p.x * 9.0 + t * 1.3), 2.0));
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 14 · 미러볼 & 스포트라이트 (mirrorball) ───────────── */
+SCENE_SRC.mirrorball = `
+vec3 mbCone(vec2 p, vec2 o, float ang, vec3 col, float inten, float t){
+  vec2 d = vec2(cos(ang), sin(ang));
+  vec2 pa = p - o;
+  float along = dot(pa, d);
+  float perp = abs(pa.x * d.y - pa.y * d.x);
+  float tt = max(along, 0.0);
+  float w = 0.008 + tt * 0.21;
+  float body = exp(-(perp * perp) / (w * w));
+  float inner = exp(-(perp * perp) / (w * w * 0.12));
+  float rim = exp(-pow(max(perp - w * 0.94, 0.0) / (w * 0.085), 2.0)) * 0.55;
+  float start = smoothstep(0.0, 0.030, along);
+  float fade = exp(-tt * 0.90);
+  float dust = 0.35 + 0.95 * vnoise(p * 19.0 + vec2(t * 0.33, tt * 2.4));
+  return col * (body * dust * 1.05 + inner * 0.15 + rim * 0.52) * start * fade * inten;
+}
+vec3 mbLamp(vec2 p, vec2 o, vec3 col, float inten){
+  float d = length(p - o);
+  return col * (exp(-d * 40.0) * 1.10 + exp(-d * 9.0) * 0.20 + exp(-d * 3.6) * 0.04) * inten
+       + vec3(1.0) * exp(-d * 120.0) * 0.30 * inten;
+}
+float mbStar(vec2 d, float arm){
+  vec2 s = d / arm;
+  vec2 ad = abs(s);
+  float core = exp(-dot(s, s) * 14.0);
+  float armH = exp(-ad.x * 2.2) * exp(-ad.y * 30.0);
+  float armV = exp(-ad.y * 2.2) * exp(-ad.x * 30.0);
+  float dia  = exp(-(ad.x + ad.y) * 6.5) * 0.40;
+  return core * 1.6 + armH + armV + dia;
+}
+vec4 scene(vec2 p){
+  float t = uTime;
+  float kk = uKick;
+  float bs = clamp(uBass, 0.0, 1.0);
+  float md = clamp(uMid, 0.0, 1.0);
+  float tr = clamp(uTreble, 0.0, 1.0);
+  float hw = uAspect * 0.5;
+  vec3 light = vec3(0.0);
+
+  /* ── 1) 작은 미러볼 — 천장 와이어에 매달려 위 → 위쪽 중단으로 스르륵 내려오며 둥실거린다 ── */
+  float drop = 1.0 - pow(1.0 - clamp(t / 5.0, 0.0, 1.0), 2.6);
+  float ballY = mix(0.335, 0.150, drop) + 0.030 * sin(t * 0.42 - 1.2) + 0.012 * sin(t * 1.3) - 0.018 * kk;
+  vec2 ball = vec2(0.0, ballY);
+  float R = 0.058;                                  /* 기존 0.150의 약 39% — 아주 작고 앙증맞게 */
+  vec2 q = p - ball;
+  float r = length(q);
+  float ang = atan(q.y, q.x);
+  float rWave = max(r - R, 0.0);
+
+  /* 천장 걸이 와이어(은은하게 빛나는 얇은 막대) + 천장 마운트 */
+  float rodMask = smoothstep(ball.y + R * 0.80, ball.y + R * 1.02, p.y);
+  float rodX = abs(p.x - ball.x);
+  float rod = exp(-rodX / 0.0017) * 1.10 + exp(-rodX / 0.0075) * 0.26 + exp(-rodX / 0.030) * 0.05;
+  light += mix(vec3(0.82, 0.90, 1.0), pal(0.42), 0.30) * rod * rodMask * (0.72 + 0.28 * kk + 0.15 * tr);
+  vec2 mnt = p - vec2(ball.x, 0.515);
+  float md0 = length(mnt * vec2(1.0, 1.7));
+  light += mix(pal(0.38), vec3(1.0), 0.35) * (exp(-md0 * 30.0) * 0.95 + exp(-md0 * 8.0) * 0.18) * (0.60 + 0.45 * kk);
+
+  /* 공 주변 아우라 */
+  light += mix(pal(0.35), vec3(1.0), 0.18) * (exp(-rWave / 0.028) * 0.28 + exp(-rWave / 0.095) * 0.028)
+         * smoothstep(R * 0.70, R * 1.05, r) * (0.42 + 0.40 * tr + 0.75 * kk + 0.30 * bs);
+
+  /* ── 2) 회전하는 미러볼 본체 — 잘게 박힌 구면 거울 조각 ── */
+  if(r < R){
+    vec2 sn = q / R;
+    float z = sqrt(max(0.0, 1.0 - dot(sn, sn)));
+    vec3 n = vec3(sn, z);
+    float ra = t * 1.15;
+    float ca = cos(ra), sa = sin(ra);
+    vec3 m = vec3(n.x * ca + n.z * sa, n.y, -n.x * sa + n.z * ca);
+    float tilt = 0.38;
+    float ct = cos(tilt), st = sin(tilt);
+    m = vec3(m.x, m.y * ct - m.z * st, m.y * st + m.z * ct);
+    float lat = asin(clamp(m.y, -1.0, 1.0));
+    float lon = atan(m.z, m.x);
+    float rows = 7.0, cols = 13.0;
+    float laU = (lat / PI + 0.5) * rows;
+    float li = floor(laU);
+    float lf = fract(laU) - 0.5;
+    float loU = (lon / TAU + 0.5) * cols + li * 0.5;
+    float loi = floor(loU);
+    float lof = fract(loU) - 0.5;
+    float tile = 1.0 - smoothstep(0.34, 0.46, max(abs(lf), abs(lof)));
+    float th1 = hash21(vec2(loi + 1.0, li + 3.0));
+    float th2 = hash21(vec2(loi + 9.0, li + 14.0));
+    vec3 tc = mix(pal(fract(th1 + t * 0.05)), vec3(1.0), 0.18 + 0.50 * th2);
+    float glint = pow(0.5 + 0.5 * sin(t * (1.4 + 3.4 * th1) + th2 * 40.0), 7.0);
+    float shade = 0.26 + 0.48 * (0.5 + 0.5 * m.y) + 0.32 * dot(m, normalize(vec3(-0.45, 0.70, 0.55)));
+    light += tc * tile * (shade * (0.38 + 0.45 * md + 0.55 * kk) + glint * (0.70 + 1.05 * tr) + 0.04);
+    light += vec3(0.48, 0.56, 0.74) * tile * 0.030;
+    float hl = pow(max(dot(n, normalize(vec3(-0.35 + 0.25 * sin(t * 0.8), 0.55, 0.76))), 0.0), 26.0);
+    light += vec3(1.0) * hl * tile * (0.42 + 0.35 * tr + 0.32 * kk);
+    float rim = smoothstep(0.80, 1.0, length(sn));
+    light += pal(0.32) * rim * (0.55 + 0.50 * tr + 0.40 * kk);
+  }
+
+  /* ── 3) 벽에 흩뿌려지는 반사 광점 — 두 겹 극좌표 셀 격자가 화면 전체를 덮는다 ── */
+  for(int layer = 0; layer < 2; layer++){
+    float fl = float(layer);
+    float spinDir = (layer == 0) ? 1.0 : -0.62;
+    float spin = t * 0.50 * spinDir + fl * 0.37;
+    float u = (ang + spin) / TAU + 0.5;
+    float rr = max(r, 0.001);
+    float vr = log(rr / R) * 2.05;
+    float segs = (layer == 0) ? 30.0 : 22.0;
+    float ri = floor(vr);
+    float fr = fract(vr);
+    float aU = u * segs + ri * 0.5;
+    float ai = floor(aU);
+    float fa = fract(aU);
+    float h1 = hash21(vec2(ai + 3.0 + fl * 101.0, ri + 11.0));
+    float h2 = hash21(vec2(ai + 17.0, ri + 5.0 + fl * 53.0));
+    float pr = 0.20 + 0.60 * h1;
+    float pa = 0.20 + 0.60 * h2;
+    float dr = (fr - pr) / 2.05 * rr;
+    float da = (fa - pa) / segs * TAU * rr;
+    float dd = length(vec2(dr, da));
+    float sz = 0.0038 + 0.0036 * h1 + 0.0016 * tr + 0.009 * rr;
+    float dots = exp(-(dd * dd) / (sz * sz));
+    float dotHalo = exp(-dd / (sz * 3.0)) * 0.07;
+    float present = smoothstep(0.26, 0.36, hash21(vec2(ai + 29.0 + fl * 7.0, ri + 23.0)));
+    float tw = 0.55 + 0.45 * sin(t * (1.6 + 4.0 * h2) + h1 * 31.0 + fl * 2.0);
+    vec3 dc = mix(pal(fract(h1 + 0.14 * sin(t * 0.22 + ri))), vec3(1.0), 0.42);
+    float zone = smoothstep(R * 1.06, R * 1.5, r) * (0.35 + 0.65 * exp(-max(vr, 0.0) * 0.19));
+    float bL = (layer == 0) ? 1.0 : 0.70;
+    light += dc * (dots * 1.35 + dotHalo) * present * tw * zone * bL * (0.40 + 0.42 * tr + 0.72 * kk + 0.26 * bs);
+  }
+
+  /* ── 4) 미러볼에서 화면 전체로 퍼져 나가는 반사 광점 물결(바깥으로 쏟아지는 스프레이 링) ── */
+  for(int k = 0; k < 3; k++){
+    float fk = float(k);
+    float ph = fract(t * 0.19 + fk / 3.0);
+    float rad = R * 1.35 + ph * 0.92;
+    float fade = smoothstep(0.0, 0.06, ph) * (1.0 - ph) * (1.0 - ph);
+    float m = 16.0 + fk * 4.0;
+    float spinB = t * (0.16 + 0.09 * fk) * (mod(fk, 2.0) < 0.5 ? 1.0 : -1.0);
+    float a2 = (ang + spinB) / TAU + 0.5;
+    float ai = floor(a2 * m);
+    float fa = fract(a2 * m);
+    float ha = hash21(vec2(ai + 5.0 + fk * 31.0, fk * 7.0 + 2.0));
+    float has = step(0.22, hash21(vec2(ai + 9.0 + fk * 13.0, fk * 3.0 + 7.0)));
+    float ca2 = 0.22 + 0.56 * ha;
+    float drad = r - rad;
+    float dtan = (fa - ca2) / m * TAU * rad;
+    float sz = 0.0032 + 0.0042 * ha + rad * 0.010;
+    float dd = length(vec2(drad, dtan));
+    float spot = exp(-(dd * dd) / (sz * sz)) + exp(-dd / (sz * 2.3)) * 0.20;
+    float tail = exp(clamp(drad, -1.0, 0.0) / (0.018 + rad * 0.075)) * exp(-(dtan * dtan) / (sz * sz * 0.55)) * 0.55 * step(drad, 0.0);
+    vec3 col = mix(pal(fract(ha * 0.7 + fk * 0.21 + t * 0.05)), vec3(1.0), 0.46);
+    light += col * (spot + tail) * has * fade * (0.42 + 0.42 * tr + 0.72 * kk) * 0.62;
+  }
+
+  /* ── 5) 반사광 선(레이) — 색수차 프린지가 살짝 갈라지는 가느다란 광선 다발 ── */
+  {
+    float rays = 14.0;
+    float rf = (ang + t * 0.14) / TAU;
+    float ci = floor(rf * rays);
+    float hc = hash11(ci + 3.3);
+    float has = step(0.50, hash11(ci + 11.7));
+    float aw = 0.012 + 0.014 * hc;
+    float dA = (fract(rf * rays) - 0.5 - (hc - 0.5) * 0.55) * (TAU / rays);
+    vec3 disp = vec3(exp(-pow((dA - 0.022) / aw, 2.0)), exp(-pow(dA / aw, 2.0)), exp(-pow((dA + 0.022) / aw, 2.0)));
+    float seg = 0.30 + 0.70 * pow(0.5 + 0.5 * cos(rWave * 38.0 - t * (5.0 + 6.0 * hc) + hc * 40.0), 3.0);
+    float rayFade = exp(-rWave * 2.9) * smoothstep(0.0, 0.03, rWave);
+    vec3 rc = mix(disp, vec3(1.0) * disp.g, 0.40);
+    rc = mix(rc, pal(fract(hc + 0.2)) * disp.g * 1.15, 0.35);
+    light += rc * seg * rayFade * has * (0.25 + 0.42 * tr + 0.72 * kk + 0.28 * bs) * 0.48;
+  }
+
+  /* ── 6) 잔물결 + 강한 베이스마다 미러볼 중심에서 퍼지는 충격파 링 ── */
+  float rip = pow(0.5 + 0.5 * cos(rWave * 54.0 - t * 6.8), 5.0) * exp(-rWave * 4.6) * smoothstep(0.0, 0.01, rWave);
+  light += mix(pal(0.46), vec3(1.0), 0.40) * rip * (0.25 + 0.50 * bs + 0.85 * kk + 0.20 * tr) * 0.38;
+  for(int k = 0; k < 2; k++){
+    float fk = float(k);
+    float ph = fract(t * 0.40 + fk * 0.5);
+    float rad = R + ph * 0.88;
+    float wv = 0.014 + 0.026 * ph;
+    float ring = exp(-pow((r - rad) / wv, 2.0)) * (1.0 - ph) * (1.0 - ph);
+    vec3 rc2 = pal(fract(0.56 + fk * 0.21 + t * 0.04));
+    light += rc2 * ring * (0.40 + 0.95 * kk + 0.40 * bs) * 0.76;
+    light += vec3(0.92, 0.96, 1.0) * exp(-pow((r - rad * 0.985) / (wv * 0.24), 2.0)) * (1.0 - ph) * (1.0 - ph) * (0.16 + 0.40 * kk) * 0.24;
+  }
+
+  /* ── 7) 회전하는 거울 조각에서 반짝이는 4갈래 별 스파클 ── */
+  for(int i = 0; i < 7; i++){
+    float fi = float(i);
+    float h1 = hash11(fi * 7.13 + 1.7);
+    float h2 = hash11(fi * 3.91 + 5.3);
+    float dir = mod(fi, 2.0) < 0.5 ? 1.0 : -1.0;
+    float ga = fi * 2.399 + t * (0.30 + 0.45 * h1) * dir;
+    float gr = R * (0.60 + 0.95 * h2) + 0.010 * sin(t * 1.3 + fi);
+    vec2 gp = ball + vec2(cos(ga), sin(ga)) * gr;
+    float tw = 0.30 + 0.70 * pow(0.5 + 0.5 * sin(t * (2.4 + 3.6 * h1) + h2 * 31.0), 2.0);
+    tw *= 0.45 + 0.45 * tr + 0.50 * kk;
+    float arm = 0.028 + 0.044 * h2 + 0.020 * tr;
+    float star = mbStar(p - gp, arm);
+    vec3 scol = mix(pal(fract(h1 * 0.6 + 0.12)), vec3(1.0), 0.58);
+    light += scol * star * tw * 0.90 * (0.85 + 0.40 * kk);
+  }
+  /* 히어로 스파클 2개 — 미러볼 좌상·우하에서 번갈아 크게 번쩍인다 */
+  {
+    float twA = 0.45 + 0.55 * pow(0.5 + 0.5 * sin(t * 3.1 + 0.4), 2.0);
+    float twB = 0.45 + 0.55 * pow(0.5 + 0.5 * sin(t * 2.7 + 3.2), 2.0);
+    vec2 gA = ball + vec2(-0.078, 0.058) + vec2(0.004 * sin(t * 1.7), 0.004 * cos(t * 1.3));
+    vec2 gB = ball + vec2(0.080, -0.050) + vec2(0.004 * cos(t * 1.5), 0.004 * sin(t * 1.9));
+    light += mix(pal(0.18), vec3(1.0), 0.72) * mbStar(p - gA, 0.085 + 0.015 * twA) * twA * (0.55 + 0.55 * tr + 0.55 * kk);
+    light += mix(pal(0.62), vec3(1.0), 0.72) * mbStar(p - gB, 0.072 + 0.015 * twB) * twB * (0.55 + 0.55 * tr + 0.55 * kk);
+  }
+
+  /* ── 8) 상·하·측면 트러스에서 강렬하게 엇갈리는 무빙헤드 스포트라이트 콘 ── */
+  vec3 sc1 = pal(0.05), sc2 = pal(0.56), sc3 = pal(0.32), sc4 = pal(0.78), sc5 = pal(0.20);
+  float rx = min(0.62, hw * 0.84);
+  vec2 sL = vec2(-rx, 0.56), sR = vec2(rx, 0.56), sC = vec2(0.0, 0.60);
+  vec2 sSL = vec2(-min(0.94, hw * 0.96), 0.10), sSR = vec2(min(0.94, hw * 0.96), 0.10);
+  float midI = 0.22 + 0.34 * md + 0.32 * bs + 0.52 * kk;
+  float aL = -1.18 + 0.50 * sin(t * 0.55) + 0.22 * kk;
+  float aR = PI + 1.18 - 0.50 * sin(t * 0.50 + 0.9) - 0.22 * kk;
+  float aC = -PI * 0.5 + 0.60 * sin(t * 0.42 + 1.7) + 0.15 * kk;
+  float aSL = -0.04 + 0.30 * sin(t * 0.68 + 0.4) + 0.12 * kk;
+  float aSR = PI + 0.04 - 0.30 * sin(t * 0.60 + 1.2) - 0.12 * kk;
+  light += mbCone(p, sL, aL, sc1, midI * 0.82, t);
+  light += mbCone(p, sR, aR, sc2, midI * 0.82, t);
+  light += mbCone(p, sC, aC, sc3, 0.16 + 0.24 * md + 0.18 * bs + 0.36 * kk, t);
+  light += mbCone(p, sSL, aSL, sc4, midI * 0.72, t);
+  light += mbCone(p, sSR, aSR, sc5, midI * 0.72, t);
+  light += mbLamp(p, sL, sc1, 0.30 + 0.50 * md + 0.38 * kk);
+  light += mbLamp(p, sR, sc2, 0.30 + 0.50 * md + 0.38 * kk);
+  light += mbLamp(p, sC, sc3, 0.24 + 0.40 * md + 0.32 * kk);
+  light += mbLamp(p, sSL, sc4, 0.24 + 0.40 * md + 0.32 * kk);
+  light += mbLamp(p, sSR, sc5, 0.24 + 0.40 * md + 0.32 * kk);
+
+  /* ── 9) 화면을 가로질러 흐르는 반사광 워시 블롭 + 배경 ── */
+  vec2 bl1 = vec2(0.55 * sin(t * 0.23), 0.26 * cos(t * 0.19));
+  vec2 bl2 = vec2(0.55 * cos(t * 0.17 + 1.1), 0.24 * sin(t * 0.21 + 0.4));
+  light += pal(0.10) * 0.026 * exp(-dot(p - bl1, p - bl1) * 5.5) * (0.35 + 0.55 * bs + 0.35 * kk);
+  light += pal(0.58) * 0.024 * exp(-dot(p - bl2, p - bl2) * 5.5) * (0.35 + 0.45 * md + 0.35 * kk);
+
+  vec3 bg = pal(0.5) * 0.020 * exp(-length(p * vec2(0.60, 1.0)) * 1.7) * (0.5 + 0.6 * bs + 0.4 * kk)
+          + pal(0.15) * 0.014 * exp(-length(p * vec2(0.50, 1.30)) * 2.2) * (0.5 + 0.5 * md)
+          + starDust(p, 44.0, 0.12);
+  return finish(light, bg);
+}
+`;
+
+/* ───────────── 15 · 클럽 스트로브 & 빔 (strobe) ───────────── */
+SCENE_SRC.strobe = `
+vec3 stBeam(vec2 p, vec2 o, float ang, vec3 col, float inten){
+  vec2 d = vec2(cos(ang), sin(ang));
+  vec2 pa = p - o;
+  float along = dot(pa, d);
+  float perp = abs(pa.x * d.y - pa.y * d.x);
+  float tt = max(along, 0.0);
+  float w = 0.0085 + tt * 0.044;
+  float core = exp(-(perp * perp) / (w * w));
+  float glow = exp(-perp / (w * 2.6)) * 0.22;
+  float start = smoothstep(0.0, 0.030, along);
+  float fade = exp(-tt * 0.78);
+  return col * (core * 1.25 + glow) * start * fade * inten;
+}
+vec4 scene(vec2 p){
+  float t = uTime;
+  float beat = t * 2.0666667;                          // 124 BPM 데모 비트 기준 박자 위상
+  float env = pow(0.5 + 0.5 * cos(beat * TAU), 5.0);   // 매끄러운 사인 펄스(하드 스트로브 금지 — 눈부심 안전)
+  float gate = 0.24 + 0.76 * smoothstep(0.02, 0.34, uBass + 0.55 * uKick);
+  float pulse = env * gate;
+  float kk = uKick;
+  float hueShift = t * 0.055;
+  float ux = clamp(p.x / max(uAspect, 0.001) + 0.5, 0.0, 1.0);
+  vec3 light = vec3(0.0);
+
+  // 1) 스테이지 워시 — 세로 블라인드 광막이 천천히 흐르며 색이 바뀐다
+  float blinds = pow(0.5 + 0.5 * sin(p.x * 15.0 - t * 1.25 + sin(p.y * 3.0 + t * 0.6) * 0.8), 2.4);
+  vec3 washCol = pal(fract(hueShift + ux * 0.45));
+  float washMask = exp(-((p.y - 0.02) * (p.y - 0.02)) / 0.11);
+  light += washCol * blinds * washMask * (0.055 + 0.46 * pulse + 0.20 * uBass * env + 0.10 * kk * env) * 0.85;
+
+  // 2) 무대 바닥 워시 — 바닥에 번지는 색광 풀
+  float fy = p.y + 0.46;
+  float floorMask = exp(-(fy * fy) / (0.085 * 0.085));
+  vec3 floorCol = pal(fract(hueShift + 0.35 + ux * 0.30));
+  light += floorCol * floorMask * (0.20 + 0.80 * blinds) * (0.25 + 0.75 * env) * (0.30 + 0.70 * uBass) * 0.95;
+
+  // 3) 상단 트러스 바 + 무빙헤드 9기 빔 매트릭스
+  float truss = exp(-abs(p.y - 0.365) * 190.0) * smoothstep(0.90, 0.82, abs(p.x)) * 0.85;
+  light += vec3(0.34, 0.38, 0.50) * truss;
+  for(int i = 0; i < 9; i++){
+    float fi = float(i);
+    float ox = -0.76 + fi * 0.19;
+    vec2 o = vec2(ox, 0.365);
+    float dirn = (mod(fi, 2.0) < 0.5) ? -1.0 : 1.0;
+    float ang = -1.5708 + dirn * (0.15 + 0.19 * sin(t * 0.62 + fi * 0.55)) + 0.34 * sin(t * 0.37 + fi * 0.80) + kk * 0.17 * dirn;
+    float chase = pow(0.5 + 0.5 * cos(beat * TAU - fi * 0.70), 3.0);
+    float inten = (0.14 + 0.86 * chase) * (0.34 + 0.66 * env + 0.45 * uBass) + 0.70 * kk;
+    vec3 col = pal(fract(0.04 + fi * 0.11 + hueShift * 2.0));
+    light += stBeam(p, o, ang, col, inten * 1.85);
+    // 헤드 램프 하우징 글로우
+    float d0 = length((p - o) * vec2(1.0, 1.35));
+    light += col * (exp(-d0 * 44.0) * 1.55 + exp(-d0 * 10.0) * 0.12) * (0.30 + 0.85 * inten);
+    light += vec3(1.0) * exp(-d0 * 120.0) * (0.25 + 0.5 * inten);
+  }
+
+  // 4) 부드러운 스트로브 플래시 — 화면 전체를 하얗게 때리지 않고, 색 있는 광막을 은은하게만 밝힌다
+  vec3 flashCol = mix(pal(fract(hueShift + 0.50)), pal(fract(hueShift + 0.70)), ux);
+  float flashMask = exp(-length(p * vec2(0.60, 0.95)) * 1.5);
+  light += flashCol * (0.02 + 0.20 * pulse + 0.06 * kk * env) * (0.30 + 0.70 * flashMask);
+
+  vec3 bg = pal(0.55) * 0.030 * exp(-length(p * vec2(0.60, 1.10)) * 1.7) * (0.45 + 0.65 * uBass + 0.35 * env)
+          + pal(0.18) * 0.020 * exp(-max(p.y + 0.52, 0.0) * 2.4) * (0.5 + 0.5 * uMid);
+  return finish(light, bg);
+}
+`;
+
+(() => {
+'use strict';
+
+/* ═══════════════════════════════════════════════════════════════
+   OLED Music Visualizer — app logic
+   15 effects · 5 palettes · 4 audio sources · 영상 보기/숨김 · 자동 전환 · 스와이프 전환
+   ═══════════════════════════════════════════════════════════════ */
+
+const NB = 64;
+const TAU = Math.PI * 2;
+
+const MODES = [
+  { id:'bars',   num:'01', name:'네온 반사 바',     trail:null },
+  { id:'mirror', num:'02', name:'미러 대칭 바',     trail:null },
+  { id:'led',    num:'03', name:'LED 세그먼트',     trail:null },
+  { id:'vu',     num:'04', name:'아날로그 VU',      trail:null },
+  { id:'aurora', num:'05', name:'오로라 웨이브',    trail:null },
+  { id:'ring',   num:'06', name:'원형 링 & 파티클', trail:null },
+  { id:'ribbon', num:'07', name:'더블 웨이브 리본', trail:null },
+  { id:'scope',  num:'08', name:'오실로스코프 네온', trail:{ decay:0.845, zoom:1.0006, rot:0.0 } },
+  { id:'prism',  num:'09', name:'프리즘 셰이더',    trail:{ decay:0.80, zoom:1.0042, rot:0.0055 } },
+  { id:'warp',   num:'10', name:'스타필드 워프',    trail:null },
+  { id:'vortex', num:'11', name:'은하 소용돌이',    trail:null },
+  { id:'edge',   num:'12', name:'에지 앰비언트',    trail:null },
+  { id:'laser',  num:'13', name:'사이키 레이저 쇼', trail:null },
+  { id:'mirrorball', num:'14', name:'미러볼 & 스포트라이트', trail:null },
+  { id:'strobe', num:'15', name:'클럽 스트로브 & 빔', trail:null },
+];
+
+const PALETTES = [
+  { name:'사이버 네온',     c:['#00f5ff','#7c3aed','#ff2ea6'] },
+  { name:'오로라 에메랄드', c:['#10b981','#06b6d4','#818cf8'] },
+  { name:'선셋 마젠타',     c:['#fb923c','#f43f5e','#a855f7'] },
+  { name:'골든 앰버',       c:['#fde047','#f59e0b','#ef4444'] },
+  { name:'아이스 화이트',   c:['#e0f2fe','#38bdf8','#ffffff'] },
+];
+
+function hexToRgb(hex){
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+PALETTES.forEach(p => { p.f = p.c.map(hexToRgb); });
+
+const state = {
+  mode: 0,
+  pal: 0,
+  view: 'video',      // 'video' | 'hide'
+  fit: 'contain',     // 'contain' (원본) | 'cover' (채우기) | 'shorts' (쇼츠 확대)
+  source: 'idle',     // 'idle' | 'demo' | 'file' | 'mic' | 'tab'
+  hasVideo: false,
+  opacity: 0.60,
+  sens: 1.0,
+  auto: false,
+  uiHidden: false,
+};
+
+/* ───────────── DOM refs ───────────── */
+const $ = (s, el = document) => el.querySelector(s);
+const stage = $('#stage');
+const videoEl = $('#video');
+const backdrop = $('#backdrop');
+const b1 = $('#backdrop .b1'), b2 = $('#backdrop .b2'), b3 = $('#backdrop .b3');
+const canvas = $('#gl');
+const fadeEl = $('#fade');
+const hud = $('#hud');
+const fxStrip = $('#fxStrip');
+const btnAuto = $('#btnAuto');
+const palRow = $('#palRow');
+const sensEl = $('#sens'), sensVal = $('#sensVal');
+const opacityEl = $('#opacity'), opacityVal = $('#opacityVal');
+const opacityWrap = $('#opacityWrap');
+const trackWrap = $('#trackWrap');
+const btnPlay = $('#btnPlay');
+const trackName = $('#trackName');
+const seekEl = $('#seek');
+const timeLabel = $('#timeLabel');
+const toastEl = $('#toast');
+const fileInput = $('#fileInput');
+const btnHideUI = $('#btnHideUI');
+const btnInstall = $('#btnInstall');
+const btnInstallLabel = $('#btnInstallLabel');
+const topbarEl = document.querySelector('.topbar');
+const btnFit = $('#btnFit');
+const btnFitLabel = $('#btnFitLabel');
+const fxToastEl = $('#fxToast');
+
+/* ═════════════════ WebGL ═════════════════ */
+const gl = canvas.getContext('webgl2', {
+  alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false,
+  preserveDrawingBuffer: false, powerPreference: 'high-performance'
+});
+
+let W = 2, H = 2;
+let T = 0;
+let paused = false;
+let lastTs = 0;
+let programErrors = [];
+
+function compileShader(type, src){
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)){
+    const log = gl.getShaderInfoLog(sh) || 'compile error';
+    gl.deleteShader(sh);
+    return { err: log };
+  }
+  return { sh };
+}
+
+function makeProgram(fsSrc){
+  if(!gl) return { err: 'no-gl' };
+  const v = compileShader(gl.VERTEX_SHADER, VERT_SRC);
+  if(v.err) return { err: 'VS: ' + v.err };
+  const f = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+  if(f.err){ gl.deleteShader(v.sh); return { err: 'FS: ' + f.err }; }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, v.sh); gl.attachShader(prog, f.sh); gl.linkProgram(prog);
+  gl.deleteShader(v.sh); gl.deleteShader(f.sh);
+  if(!gl.getProgramParameter(prog, gl.LINK_STATUS)){
+    const log = gl.getProgramInfoLog(prog) || 'link error';
+    gl.deleteProgram(prog);
+    return { err: 'LINK: ' + log };
+  }
+  const locs = {};
+  const loc = (n) => {
+    if(!(n in locs)) locs[n] = gl.getUniformLocation(prog, n);
+    return locs[n];
+  };
+  return { prog, loc };
+}
+
+const programs = {};
+let compP = null;
+let compErr = null;
+
+function ensureProgram(mode){
+  if(programs[mode.id] !== undefined) return programs[mode.id];
+  let fsSrc;
+  if(mode.trail){
+    fsSrc = SHADER_HEADER + SCENE_SRC[mode.id] + TRAIL_MAIN;
+  } else {
+    fsSrc = SHADER_HEADER + SCENE_SRC[mode.id] + '\nvoid main(){ vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y; fragColor = scene(p); }\n';
+  }
+  const P = makeProgram(fsSrc);
+  if(P.err){
+    programErrors.push(mode.id + ': ' + P.err);
+    console.warn('[visualizer] shader error (' + mode.id + '): ' + P.err);
+    programs[mode.id] = { err: P.err };
+    return programs[mode.id];
+  }
+  programs[mode.id] = P;
+  return P;
+}
+
+function ensureComposite(){
+  if(compP !== null) return compP;
+  compP = makeProgram(COMP_FRAG);
+  if(compP.err){ compErr = compP.err; console.warn('[visualizer] composite shader error: ' + compErr); }
+  return compP;
+}
+
+/* ───────────── textures ───────────── */
+function makeDataTex(w, h){
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(w * h * 4));
+  return t;
+}
+let texSpec = null, texWave = null, vao = null;
+let specData = null, waveData = null;
+
+/* ───────────── FBO (trail persistence) ───────────── */
+let fboA = null, fboB = null, fboW = 0, fboH = 0;
+let fboOK = true;
+
+function createFBO(w, h){
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if(status !== gl.FRAMEBUFFER_COMPLETE){
+    gl.deleteFramebuffer(fb); gl.deleteTexture(tex);
+    return null;
+  }
+  return { fb, tex };
+}
+function destroyFBO(f){ if(!f) return; gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); }
+function ensureFBO(){
+  if(fboA && fboB && fboW === W && fboH === H) return true;
+  destroyFBO(fboA); destroyFBO(fboB); fboA = null; fboB = null;
+  fboW = W; fboH = H;
+  gl.activeTexture(gl.TEXTURE0);
+  fboA = createFBO(W, H);
+  gl.activeTexture(gl.TEXTURE0);
+  fboB = createFBO(W, H);
+  fboOK = !!(fboA && fboB);
+  // restore the standard sampler bindings (createFBO bound new textures on the active unit)
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texSpec);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texWave);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
+  if(fboOK) clearTrails();
+  return fboOK;
+}
+function clearTrails(){
+  if(!fboOK || !fboA || !fboB) return;
+  gl.disable(gl.BLEND);
+  for(const f of [fboA, fboB]){
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f.fb);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+/* ═════════════════ Audio ═════════════════ */
+const audio = { ctx:null, analyser:null, mediaSrc:null, liveNode:null, liveStream:null, freq:null, time:null };
+
+const raw = new Float32Array(NB);
+const val = new Float32Array(NB);
+const peak = new Float32Array(NB);
+const hold = new Float32Array(NB);
+const waveSamples = new Float32Array(256);
+const waveRaw = new Float32Array(256);
+
+let demoTime = 0;
+let bass = 0, mid = 0, treble = 0, kick = 0, energy = 0;
+let bassSlow = 0, kickCd = 0;
+let vuL = 0, vuR = 0, vuVelL = 0, vuVelR = 0;
+let warpPhase = 0;
+let waveGain = 1.0;
+
+function ensureAudio(){
+  if(audio.ctx){
+    if(audio.ctx.state === 'suspended'){ const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {}); }
+    return true;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if(!AC) return false;
+  try {
+    audio.ctx = new AC();
+    audio.analyser = audio.ctx.createAnalyser();
+    audio.analyser.fftSize = 2048;
+    audio.analyser.smoothingTimeConstant = 0.72;
+    audio.analyser.minDecibels = -92;
+    audio.analyser.maxDecibels = -14;
+    audio.freq = new Uint8Array(audio.analyser.frequencyBinCount);
+    audio.time = new Uint8Array(audio.analyser.fftSize);
+    return true;
+  } catch(err){
+    audio.ctx = null;
+    return false;
+  }
+}
+
+/* ── demo beat generator (silent, procedural, always alive) ── */
+const DEMO_BEAT = 60 / 124;
+const DEMO_BAR = DEMO_BEAT * 4;
+const DEMO_CHORD = [[12,16,19,23],[14,17,21,25],[10,14,17,21],[15,19,22,26]];
+const DEMO_BASS = [0,0,7,5, 0,3,7,10, 0,0,7,5, 3,3,10,7];
+const DEMO_MEL = [0,3,5,7,10,12,15,17,19,22,24,27];
+function dhash(n){ const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+function demoBands(t, out){
+  out.fill(0);
+  const h = dhash;
+  const addG = (c, w, amp) => {
+    const i0 = Math.max(0, Math.floor(c - w * 2.4));
+    const i1 = Math.min(NB - 1, Math.ceil(c + w * 2.4));
+    for(let i = i0; i <= i1; i++){ const d = (i - c) / w; out[i] += amp * Math.exp(-d * d); }
+  };
+  const pos = t / DEMO_BEAT;
+  const bi = Math.floor(pos);
+  const bp = pos - bi;
+  const inBar = (t % DEMO_BAR) / DEMO_BEAT;
+  const barI = Math.floor(t / DEMO_BAR);
+  const t8 = t / (DEMO_BEAT * 0.5), i8 = Math.floor(t8), f8 = t8 - i8;
+  const t16 = t / (DEMO_BEAT * 0.25), i16 = Math.floor(t16), f16 = t16 - i16;
+
+  // 1) kick (4-on-floor + offbeat ghost + punch click)
+  const accArr = [1, 0.88, 1, 0.92, 1, 0.86, 1, 0.95];
+  const acc = accArr[((bi % 8) + 8) % 8];
+  let k = Math.exp(-(bp * DEMO_BEAT) / 0.13) * acc;
+  if(bp > 0.5) k = Math.max(k, Math.exp(-((bp - 0.5) * DEMO_BEAT) / 0.09) * 0.55);
+  addG(1.4, 3.1, k * 1.25);
+  addG(5.2, 2.8, k * 0.58);
+  addG(12.0, 3.2, k * k * 0.20);
+
+  // 2) sub bass on 8ths + harmonics
+  const bn = DEMO_BASS[((i8 % 16) + 16) % 16];
+  const bEnv = (0.48 + 0.52 * Math.exp(-(f8 * DEMO_BEAT * 0.5) / 0.22)) * (0.84 + 0.16 * Math.sin(i8 * 1.7));
+  addG(2.3 + bn * 0.15, 1.9, bEnv * 0.92);
+  addG(6.4 + bn * 0.20, 2.3, bEnv * 0.40);
+
+  // 3) chord pads + octave shimmer
+  const ch = DEMO_CHORD[((barI % 4) + 4) % 4];
+  for(let n = 0; n < 4; n++){
+    const trem = 0.76 + 0.24 * Math.sin(t * TAU * 0.19 + n * 1.7 + barI * 0.9);
+    addG(ch[n], 2.3, 0.40 * trem);
+    addG(ch[n] + 9.0, 2.0, 0.17 * trem);
+  }
+
+  // 4) melody plucks (16th arpeggio)
+  if(h(i16 * 1.31 + barI * 7.7) > 0.20){
+    const idx = (((i16 * 3 + barI * 5) % DEMO_MEL.length) + DEMO_MEL.length) % DEMO_MEL.length;
+    const c = 26 + DEMO_MEL[idx] * 0.82;
+    const env = Math.exp(-(f16 * DEMO_BEAT * 0.25) / 0.10);
+    addG(c, 1.35, 0.80 * env * (0.74 + 0.26 * h(i16 * 0.7)));
+  }
+
+  // 5) warm mid bed (slow breathing pad)
+  for(let i = 12; i < 46; i++){
+    const sw = 0.5 + 0.5 * Math.sin(t * (0.7 + 0.05 * i) + i * 0.61);
+    out[i] += 0.085 * (0.45 + 0.55 * sw);
+  }
+
+  // 6) hats (closed 16ths + open hat on offbeat 8ths)
+  const hAcc = (i16 % 4 === 2) ? 1.0 : ((i16 % 2 === 1) ? 0.62 : 0.30);
+  const hEnv = Math.exp(-(f16 * DEMO_BEAT * 0.25) / 0.034);
+  const hc = 51.0 + 4.5 * Math.sin(i16 * 0.9);
+  for(let i = 44; i < 64; i++){
+    const d = (i - hc) / 10.5;
+    out[i] += (0.50 + 0.32 * h(i + i16 * 3.1)) * hAcc * hEnv * Math.exp(-d * d) * 1.02;
+  }
+  const tOpen = t / DEMO_BEAT, phO = tOpen - Math.floor(tOpen);
+  if(phO > 0.25 && phO < 1.0){
+    // open hat trailing between beats
+    const since = (phO - 0.25) * DEMO_BEAT;
+    const oEnv = Math.exp(-since / 0.10);
+    for(let i = 46; i < 64; i++){ const d = (i - 56) / 7.5; out[i] += oEnv * 0.34 * Math.exp(-d * d); }
+  }
+
+  // 7) sparkle blips
+  const sb = h(i16 * 2.17 + 9.0);
+  if(sb > 0.55) addG(52 + sb * 11, 1.8, 0.62 * Math.exp(-(f16 * DEMO_BEAT * 0.25) / 0.05));
+
+  // 8) snare/clap on beats 2 & 4
+  let sp = -1;
+  if(inBar >= 1 && inBar < 2) sp = (inBar - 1) * DEMO_BEAT;
+  else if(inBar >= 3 && inBar < 4) sp = (inBar - 3) * DEMO_BEAT;
+  if(sp >= 0){
+    const se = Math.exp(-sp / 0.11);
+    for(let i = 14; i < 42; i++){
+      const d = (i - 25) / 10.0;
+      out[i] += se * Math.exp(-d * d) * (0.46 + 0.34 * h(i * 3.3 + i16));
+    }
+  }
+
+  // dynamics + soft saturation
+  const dyn = 0.95 + 0.05 * Math.sin(t * TAU * 0.13);
+  for(let i = 0; i < NB; i++){
+    const v = out[i] * dyn;
+    out[i] = v > 0 ? 1 - Math.exp(-v * 1.15) : 0;
+  }
+}
+
+function demoWave(t, out){
+  const b = bass, m = mid, tr = treble;
+  for(let j = 0; j < 256; j++){
+    const x = j / 255;
+    const w = 0.54 * Math.sin(TAU * 2 * x + t * 3.1) * (0.42 + 0.62 * b)
+            + 0.30 * Math.sin(TAU * 5 * x - t * 4.7 + 1.0) * (0.30 + 0.52 * m)
+            + 0.19 * Math.sin(TAU * 11 * x + t * 5.3 + 0.5) * (0.25 + 0.55 * tr)
+            + 0.10 * Math.sin(TAU * 19 * x - t * 7.1) * (0.18 + 0.40 * tr);
+    out[j] = Math.max(-0.96, Math.min(0.96, w));
+  }
+}
+
+function fftToBands(freq, out, sampleRate){
+  const binHz = sampleRate / 2048;
+  const fMin = 30, fMax = 15500;
+  const ratio = Math.pow(fMax / fMin, 1 / NB);
+  for(let i = 0; i < NB; i++){
+    const f0 = fMin * Math.pow(ratio, i);
+    const f1 = fMin * Math.pow(ratio, i + 1);
+    let b0 = Math.max(1, Math.floor(f0 / binHz));
+    let b1 = Math.max(b0 + 1, Math.ceil(f1 / binHz));
+    if(b1 > freq.length - 1) b1 = freq.length - 1;
+    if(b0 >= b1) b0 = b1 - 1;
+    let sum = 0, mx = 0;
+    for(let k = b0; k < b1; k++){ const v = freq[k] / 255; sum += v; if(v > mx) mx = v; }
+    let v = (sum / (b1 - b0)) * 0.55 + mx * 0.45;
+    const tilt = 1.0 + 0.95 * Math.pow(i / 63, 1.4);
+    v = Math.pow(Math.min(1, v * tilt * 1.22), 0.9);
+    out[i] = v;
+  }
+}
+
+function uploadData(){
+  if(!gl) return;
+  for(let i = 0; i < NB; i++){
+    specData[i * 4] = Math.min(255, Math.round(val[i] * 255));
+    specData[i * 4 + 1] = Math.min(255, Math.round(peak[i] * 255));
+    specData[i * 4 + 2] = Math.min(255, Math.round(raw[i] * 255));
+    specData[i * 4 + 3] = 255;
+  }
+  for(let j = 0; j < 256; j++){
+    const w = Math.min(255, Math.max(0, Math.round((waveSamples[j] * 0.5 + 0.5) * 255)));
+    waveData[j * 4] = w; waveData[j * 4 + 1] = w; waveData[j * 4 + 2] = w; waveData[j * 4 + 3] = 255;
+  }
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texSpec);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NB, 1, gl.RGBA, gl.UNSIGNED_BYTE, specData);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, texWave);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, waveData);
+}
+
+function updateAudio(dt){
+  let hasData = false;
+  if(state.source === 'idle'){
+    hasData = false;
+  } else if(state.source === 'demo'){
+    demoTime += dt;
+    demoBands(demoTime, raw);
+    demoWave(demoTime, waveSamples);
+    hasData = true;
+  } else if(audio.analyser){
+    audio.analyser.getByteFrequencyData(audio.freq);
+    fftToBands(audio.freq, raw, audio.ctx.sampleRate);
+    audio.analyser.getByteTimeDomainData(audio.time);
+    const td = audio.time;
+    let start = 0;
+    for(let k = 1; k < 512; k++){ if(td[k - 1] < 128 && td[k] >= 128){ start = k; break; } }
+    let mx = 0;
+    for(let j = 0; j < 256; j++){
+      const idx = (start + j * 8) % 2048;
+      const s = (td[idx] - 128) / 128;
+      waveRaw[j] = s;
+      const a = Math.abs(s); if(a > mx) mx = a;
+    }
+    const targetGain = mx > 0.015 ? Math.min(5.5, 0.78 / mx) : waveGain;
+    waveGain += (targetGain - waveGain) * (1 - Math.exp(-dt * 6));
+    for(let j = 0; j < 256; j++) waveSamples[j] = Math.max(-0.96, Math.min(0.96, waveRaw[j] * waveGain));
+    hasData = true;
+  }
+  if(!hasData){ raw.fill(0); waveSamples.fill(0); }
+
+  const sens = state.sens;
+  const aUp = 1 - Math.exp(-dt * 42), aDn = 1 - Math.exp(-dt * 9);
+  for(let i = 0; i < NB; i++){
+    let tgt = raw[i] * sens;
+    if(tgt > 1) tgt = 1;
+    const cur = val[i];
+    val[i] = cur + (tgt - cur) * (tgt > cur ? aUp : aDn);
+    if(val[i] >= peak[i]){ peak[i] = val[i]; hold[i] = 0.26; }
+    else {
+      hold[i] -= dt;
+      if(hold[i] <= 0) peak[i] = Math.max(val[i], peak[i] - dt * (0.16 + 0.24 * peak[i]));
+    }
+  }
+
+  let bs = 0; for(let i = 0; i < 8; i++) bs += val[i]; bs /= 8;
+  let ms = 0; for(let i = 10; i < 34; i++) ms += val[i]; ms /= 24;
+  let ts = 0; for(let i = 40; i < 64; i++) ts += val[i]; ts /= 24;
+  bass += (bs - bass) * (1 - Math.exp(-dt * 16));
+  mid += (ms - mid) * (1 - Math.exp(-dt * 14));
+  treble += (ts - treble) * (1 - Math.exp(-dt * 18));
+  energy = 0.42 * bass + 0.36 * mid + 0.22 * treble;
+
+  kickCd -= dt;
+  const bc = (val[0] + val[1] + val[2] + val[3]) * 0.25;
+  if(bc > bassSlow * 1.10 + 0.03 && kickCd <= 0){ kick = Math.max(kick, 1.0); kickCd = 0.13; }
+  bassSlow += (bc - bassSlow) * (1 - Math.exp(-dt * 2.4));
+  kick *= Math.exp(-dt * 4.6);
+  if(kick < 0.002) kick = 0;
+
+  // stereo-ish VU targets + needle springs
+  let bl = 0; for(let i = 0; i < 9; i++) bl += val[i]; bl /= 9;
+  let br = 0; for(let i = 1; i < 10; i++) br += val[i]; br /= 9;
+  let ml = 0; for(let i = 8; i < 26; i++) ml += val[i]; ml /= 18;
+  let mr = 0; for(let i = 12; i < 30; i++) mr += val[i]; mr /= 18;
+  const tL = Math.min(1.04, 0.07 + 0.93 * (0.60 * bl + 0.36 * ml + 0.10 * treble));
+  const tR = Math.min(1.04, 0.07 + 0.93 * (0.58 * br + 0.36 * mr + 0.10 * treble + 0.03 * Math.sin(T * 7.0)));
+  const steps = dt > 0.025 ? 2 : 1;
+  const hdt = dt / steps;
+  for(let s = 0; s < steps; s++){
+    vuVelL += (-95 * (vuL - tL) - 13.5 * vuVelL) * hdt; vuL += vuVelL * hdt;
+    vuVelR += (-95 * (vuR - tR) - 13.5 * vuVelR) * hdt; vuR += vuVelR * hdt;
+  }
+  vuL = Math.max(-0.02, Math.min(1.05, vuL));
+  vuR = Math.max(-0.02, Math.min(1.05, vuR));
+
+  warpPhase += dt * (0.55 + 1.9 * bass + 3.0 * kick);
+
+  uploadData();
+}
+
+/* ═════════════════ Render ═════════════════ */
+function resize(){
+  const cw = stage.clientWidth || window.innerWidth;
+  const ch = stage.clientHeight || window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(2, Math.round(cw * dpr));
+  const h = Math.max(2, Math.round(ch * dpr));
+  if(canvas.width !== w || canvas.height !== h){
+    canvas.width = w; canvas.height = h;
+  }
+  W = canvas.width; H = canvas.height;
+}
+
+function bindCommon(P){
+  const L = P.loc;
+  const p = PALETTES[state.pal].f;
+  gl.uniform2f(L('uRes'), W, H);
+  gl.uniform1f(L('uTime'), T);
+  gl.uniform1f(L('uAspect'), W / H);
+  gl.uniform3f(L('uC0'), p[0][0], p[0][1], p[0][2]);
+  gl.uniform3f(L('uC1'), p[1][0], p[1][1], p[1][2]);
+  gl.uniform3f(L('uC2'), p[2][0], p[2][1], p[2][2]);
+  gl.uniform1f(L('uBass'), bass);
+  gl.uniform1f(L('uMid'), mid);
+  gl.uniform1f(L('uTreble'), treble);
+  gl.uniform1f(L('uKick'), kick);
+  gl.uniform1f(L('uEnergy'), energy);
+  gl.uniform1f(L('uVuL'), vuL);
+  gl.uniform1f(L('uVuR'), vuR);
+  gl.uniform1f(L('uHidden'), state.view === 'hide' ? 1.0 : 0.0);
+  gl.uniform1f(L('uFxAlpha'), state.opacity);
+  gl.uniform1f(L('uWarpPhase'), warpPhase);
+}
+
+function draw(){
+  if(!gl) return;
+  resize();
+  const mode = MODES[state.mode];
+
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texSpec);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texWave);
+
+  if(mode.trail){
+    const P = ensureProgram(mode);
+    if(P.err || !ensureFBO()){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0.0118, 0.0196, 0.0392, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    // pass 1 — scene + trail accumulation into fboB
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboB.fb);
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.BLEND);
+    gl.useProgram(P.prog);
+    bindCommon(P);
+    gl.uniform1i(P.loc('uSpec'), 0);
+    gl.uniform1i(P.loc('uWave'), 1);
+    gl.uniform1i(P.loc('uPrev'), 2);
+    gl.uniform1f(P.loc('uDecay'), mode.trail.decay);
+    gl.uniform1f(P.loc('uTrailZoom'), mode.trail.zoom);
+    gl.uniform1f(P.loc('uTrailRotC'), Math.cos(mode.trail.rot));
+    gl.uniform1f(P.loc('uTrailRotS'), Math.sin(mode.trail.rot));
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fboA.tex);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // pass 2 — composite to screen
+    const CP = ensureComposite();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    if(CP && !CP.err){
+      gl.useProgram(CP.prog);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, fboB.tex);
+      gl.uniform1i(CP.loc('uAccum'), 3);
+      gl.uniform1f(CP.loc('uHidden'), state.view === 'hide' ? 1.0 : 0.0);
+      gl.uniform1f(CP.loc('uFxAlpha'), state.opacity);
+      gl.uniform1f(CP.loc('uTime'), T);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    const tmp = fboA; fboA = fboB; fboB = tmp;
+  } else {
+    const P = ensureProgram(mode);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.BLEND);
+    if(P.err){
+      gl.clearColor(0.0118, 0.0196, 0.0392, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+    gl.useProgram(P.prog);
+    bindCommon(P);
+    gl.uniform1i(P.loc('uSpec'), 0);
+    gl.uniform1i(P.loc('uWave'), 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+}
+
+/* ═════════════════ Timers / loop ═════════════════ */
+let idleT = 0;
+let autoT = 0;
+let fadeBusy = false;
+let backdropTick = 0;
+let trackTick = 0;
+let seeking = false;
+
+function updateBackdrop(){
+  backdropTick++;
+  if(backdropTick % 2 !== 0) return;
+  b1.style.transform = 'scale(' + (1 + bass * 0.18).toFixed(3) + ')';
+  b2.style.transform = 'scale(' + (1 + mid * 0.16).toFixed(3) + ')';
+  b3.style.transform = 'scale(' + (1 + energy * 0.22).toFixed(3) + ') translateY(' + (-bass * 22).toFixed(1) + 'px)';
+  b1.style.opacity = (0.26 + 0.22 * bass).toFixed(3);
+  b2.style.opacity = (0.28 + 0.24 * mid).toFixed(3);
+  b3.style.opacity = (0.14 + 0.20 * energy).toFixed(3);
+}
+
+function fmtTime(s){
+  if(!isFinite(s) || s < 0) s = 0;
+  const m = Math.floor(s / 60), r = Math.floor(s % 60);
+  return m + ':' + (r < 10 ? '0' : '') + r;
+}
+function updateTrackUI(force){
+  if(state.source !== 'file') return;
+  trackTick++;
+  if(!force && trackTick % 8 !== 0) return;
+  const dur = videoEl.duration;
+  const cur = videoEl.currentTime;
+  if(!seeking && isFinite(dur) && dur > 0) seekEl.value = String(Math.round((cur / dur) * 1000));
+  timeLabel.textContent = fmtTime(cur) + ' / ' + fmtTime(dur);
+}
+
+function advance(dt, sim){
+  T += dt;
+  updateAudio(dt);
+  updateBackdrop();
+  if(!sim){
+    if(!state.uiHidden && !hud.classList.contains('hidden')){
+      idleT += dt;
+      if(idleT > 4.2) hud.classList.add('dim');
+    }
+    if(state.auto && !fadeBusy){
+      autoT += dt;
+      if(autoT > 10.0){ autoT = 0; switchWithFade(state.mode + 1); }
+    }
+    updateTrackUI(false);
+  }
+}
+
+function raf(ts){
+  requestAnimationFrame(raf);
+  if(paused){ lastTs = ts; return; }
+  if(!lastTs) lastTs = ts;
+  let dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if(!isFinite(dt) || dt <= 0) dt = 1 / 60;
+  if(dt > 0.1) dt = 0.1;
+  advance(dt, false);
+  draw();
+}
+
+/* ═════════════════ UI actions ═════════════════ */
+function positionToast(){
+  if(!toastEl || !topbarEl) return;
+  const r = topbarEl.getBoundingClientRect();
+  if(r && r.height) toastEl.style.top = Math.round(r.bottom + 12) + 'px'; // 상단바(모바일 2~3줄) 바로 아래에 띄운다
+}
+function toast(msg, ms){
+  toastEl.textContent = msg;
+  positionToast();
+  toastEl.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove('show'), ms || 3000);
+}
+
+function wake(){
+  idleT = 0;
+  if(!state.uiHidden) hud.classList.remove('dim');
+}
+
+function syncModeUI(){
+  [...fxStrip.children].forEach((b, i) => {
+    const on = i === state.mode;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+function ensurePillVisible(){
+  const pill = fxStrip.children[state.mode];
+  if(!pill) return;
+  const target = pill.offsetLeft - (fxStrip.clientWidth - pill.offsetWidth) / 2;
+  try { fxStrip.scrollTo({ left: Math.max(0, target), behavior: 'smooth' }); }
+  catch(err){ fxStrip.scrollLeft = Math.max(0, target); }
+}
+function setMode(i, opts){
+  opts = opts || {};
+  const n = MODES.length;
+  i = ((i % n) + n) % n;
+  if(i === state.mode && !opts.force) return;
+  state.mode = i;
+  syncModeUI();
+  clearTrails();
+  autoT = 0;
+  if(opts.scroll !== false) ensurePillVisible();
+}
+function switchWithFade(i){
+  if(fadeBusy) return;
+  fadeBusy = true;
+  fadeEl.classList.add('on');
+  setTimeout(() => {
+    setMode(i, { silent: true });
+    setTimeout(() => {
+      fadeEl.classList.remove('on');
+      setTimeout(() => { fadeBusy = false; }, 360);
+    }, 120);
+  }, 330);
+}
+
+/* ── 스와이프 이펙트 전환: 화면 중앙의 작은 알약 알림 + 짧은 페이드 펄스 ── */
+function showFxToast(m){
+  if(!fxToastEl || !m) return;
+  fxToastEl.textContent = m.num + ' · ' + m.name;
+  fxToastEl.classList.remove('show');
+  void fxToastEl.offsetWidth;
+  fxToastEl.classList.add('show');
+  clearTimeout(showFxToast._t);
+  showFxToast._t = setTimeout(() => fxToastEl.classList.remove('show'), 1300);
+}
+function swipeEffect(dir){
+  const n = MODES.length;
+  const next = ((state.mode + dir) % n + n) % n;
+  setMode(next);                       // 즉시 전환 + 하단 독 필 자동 스크롤(ensurePillVisible)
+  wake();
+  // 부드러운 전환: 짧은 페이드 펄스 (입력은 잠그지 않아 연속 스와이프 가능)
+  fadeEl.classList.remove('swipe');
+  void fadeEl.offsetWidth;
+  fadeEl.classList.add('swipe');
+  clearTimeout(swipeEffect._ft);
+  swipeEffect._ft = setTimeout(() => fadeEl.classList.remove('swipe'), 360);
+  showFxToast(MODES[state.mode]);
+}
+
+function applyPaletteVars(){
+  const p = PALETTES[state.pal];
+  const root = document.documentElement.style;
+  root.setProperty('--c0', p.c[0]);
+  root.setProperty('--c1', p.c[1]);
+  root.setProperty('--c2', p.c[2]);
+}
+function setPalette(i){
+  i = ((i % PALETTES.length) + PALETTES.length) % PALETTES.length;
+  if(i === state.pal) return;
+  state.pal = i;
+  applyPaletteVars();
+  [...palRow.children].forEach((b, k) => b.classList.toggle('on', k === state.pal));
+  clearTrails();
+}
+
+function syncSourceUI(){
+  document.querySelectorAll('.src').forEach(b => {
+    b.classList.toggle('on', b.dataset.src === state.source);
+  });
+  stage.classList.toggle('is-idle', state.source === 'idle');
+}
+function syncViewClasses(){
+  const videoLive = !!state.hasVideo && (state.source === 'file' || state.source === 'tab');
+  stage.classList.toggle('view-hide', state.view === 'hide');
+  stage.classList.toggle('view-video', state.view !== 'hide');
+  stage.classList.toggle('has-video', videoLive);
+  stage.classList.toggle('no-video', !videoLive);
+}
+function setView(view){
+  state.view = view === 'hide' ? 'hide' : 'video';
+  document.querySelectorAll('.modeSwitch button').forEach(b => {
+    b.classList.toggle('on', b.dataset.view === state.view);
+  });
+  opacityWrap.classList.toggle('disabled', state.view === 'hide');
+  syncViewClasses();
+  syncFitUI();
+  clearTrails();
+}
+
+function toggleUI(){
+  state.uiHidden = !state.uiHidden;
+  hud.classList.toggle('hidden', state.uiHidden);
+  stage.classList.toggle('ui-hidden', state.uiHidden);
+  stage.style.cursor = state.uiHidden ? 'none' : '';
+  if(!state.uiHidden) wake();
+}
+
+/* ── 영상 비율/맞춤 — 원본(contain) → 채우기(cover) → 쇼츠 확대(가운데 세로 9:16 크롭) ── */
+const FITS = [
+  { id:'contain', label:'원본' },
+  { id:'cover',   label:'채우기' },
+  { id:'shorts',  label:'쇼츠 확대' },
+];
+const SHORTS_ASPECT = 9 / 16;   // 세로 9:16
+const SHORTS_SHAVE = 0.008;     // 흰 테두리 안티앨리어싱 한 줄도 새지 않게 안쪽으로 0.8% 안전 여유
+const SHORTS_DETECT_MS = 300;   // 공유 프레임 자동 감지 주기
+const SHORTS_WHITE_MIN = 232;   // 유튜브 라이트 모드 '흰 페이지 여백' 판정 (R,G,B 모두 ≥ 232)
+const SHORTS_WHITE_CHROMA = 24; // 무채색(max-min ≤ 24)일 때만 흰 여백으로 본다
+const SHORTS_SW = 160, SHORTS_SH = 90; // 오프스크린 감지 캔버스 (160×90 — 1회 0.2ms 미만)
+// 실사용 사진 실측 폴백: 유튜브 쇼츠 플레이어는 공유 프레임 중심보다 +3% 오른쪽에 있고 세로 94%..95.6%를 차지
+const SHORTS_FB_CX = 0.530, SHORTS_FB_TOP = 0.094, SHORTS_FB_BOTTOM = 0.956;
+
+const shortsCrop = {
+  canvas: null, ctx: null, timer: 0,
+  bounds: null,       // { left, right, top, bottom } — 공유 프레임 대비 비율(안쪽 여유 반영)
+  mode: 'none',       // 'auto'(프레임 자동 감지) | 'fallback'(실측 폴백) | 'none'
+  okAt: 0, vw: 0, vh: 0, err: '',
+};
+
+/* 실측 폴백: 다크 모드 페이지·캔버스 읽기 실패 시. 프레임 비율에 맞춰 세로 9:16 폭을 계산하고 살짝 안쪽으로 자른다 */
+function fallbackShortsCrop(vw, vh){
+  const hF = SHORTS_FB_BOTTOM - SHORTS_FB_TOP;
+  const wF = Math.max(0.05, hF * (vh / vw) * SHORTS_ASPECT);
+  return { left: SHORTS_FB_CX - wF / 2, right: SHORTS_FB_CX + wF / 2, top: SHORTS_FB_TOP, bottom: SHORTS_FB_BOTTOM };
+}
+
+/* 공유 프레임(160×90)을 읽어 '실제 세로 쇼츠 플레이어'의 좌·우·위·아래 경계를 찾는다.
+   - 흰 페이지 여백(무채색·고휘도) 열을 피해, 세로 18~82% 구간에서 절반 이상이 비-흰색인 열의
+     가장 넓은 연속 구간을 쇼츠 플레이어로 판정 (우측 ♡·댓글 아이콘 열은 세로 일관성이 없어 제외)
+   - 양옆 3열 안에 흰 페이지가 있어야 진짜 가장자리로 인정
+   - 위·아래는 플레이어 가로 안쪽에서 흰 행(유튜브 헤더·푸터 여백)이 이어지면 보수적으로 잘라냄
+   - 반환값은 가장자리 안티앨리어싱을 없앤 안쪽 여유(SHORTS_SHAVE) 포함. 실패 시 null → 폴백 */
+function detectShortsCrop(){
+  let cx2 = shortsCrop.ctx;
+  if(!cx2){
+    shortsCrop.canvas = document.createElement('canvas');
+    shortsCrop.canvas.width = SHORTS_SW; shortsCrop.canvas.height = SHORTS_SH;
+    cx2 = shortsCrop.ctx = shortsCrop.canvas.getContext('2d', { willReadFrequently: true });
+  }
+  if(!cx2) return null;
+  const SW = SHORTS_SW, SH = SHORTS_SH;
+  cx2.drawImage(videoEl, 0, 0, SW, SH);
+  const px = cx2.getImageData(0, 0, SW, SH).data;
+  const white = new Uint8Array(SW * SH);
+  for(let y = 0; y < SH; y++){
+    for(let x = 0; x < SW; x++){
+      const i = (y * SW + x) * 4;
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+      if(mn >= SHORTS_WHITE_MIN && (mx - mn) <= SHORTS_WHITE_CHROMA) white[y * SW + x] = 1;
+    }
+  }
+  // 세로 분석 구간: 위아래 헤더/HUD를 피해 18%..82% 행만 사용
+  const ry0 = Math.round(SH * 0.18), ry1 = Math.round(SH * 0.82) - 1;
+  const rows = ry1 - ry0 + 1;
+  const colWhite = new Float32Array(SW);
+  for(let x = 0; x < SW; x++){
+    let c = 0;
+    for(let y = ry0; y <= ry1; y++) c += white[y * SW + x];
+    colWhite[x] = c / rows;
+  }
+  // 라이트 모드 페이지인지 확인 (좌우 바깥 띠가 흰 페이지여야 자동 감지를 신뢰; 다크 모드면 폴백)
+  const edgeBand = Math.max(2, Math.round(SW * 0.06));
+  let wL = 0, wR = 0;
+  for(let x = 0; x < edgeBand; x++) wL += colWhite[x];
+  for(let x = SW - edgeBand; x < SW; x++) wR += colWhite[x];
+  if((wL + wR) / (2 * edgeBand) < 0.55) return null;
+
+  // '영상 열' = 흰 여백이 아닌 열 (세로 18~82% 구간에서 절반 이상이 비-흰색)
+  const content = new Uint8Array(SW);
+  for(let x = 0; x < SW; x++) content[x] = colWhite[x] < 0.5 ? 1 : 0;
+  const maxGap = Math.max(1, Math.round(SW * 0.02));
+  const runs = [];
+  let x = 1;
+  while(x < SW - 1){
+    if(!content[x]){ x++; continue; }
+    let a = x, b = x, j = x + 1;
+    while(j < SW - 1){
+      if(content[j]){ b = j; j++; continue; }
+      // 짧은 구멍은 '진짜 흰 여백'(거의 전부 흰색)일 때만 끊고, 영상 내부의 밝은 장면은 이어 붙인다
+      let k = j;
+      while(k < SW - 1 && !content[k] && colWhite[k] < 0.85) k++;
+      if(k < SW - 1 && content[k] && (k - j) <= maxGap){ b = k; j = k + 1; }
+      else break;
+    }
+    runs.push([a, b]);
+    x = j + 1;
+  }
+  const minW = Math.round(SW * 0.06), maxW = Math.round(SW * 0.74);
+  let best = null;
+  for(let i = 0; i < runs.length; i++){
+    const a = runs[i][0], b = runs[i][1], w = b - a + 1;
+    if(w < minW || w > maxW) continue;
+    const center = (a + b + 1) / 2 / SW;
+    if(center < 0.24 || center > 0.80) continue;
+    // 구간 양옆은 흰 페이지여야 '진짜 쇼츠 플레이어 가장자리'(아이콘 열·사이드바와 구분)
+    let nl = 0, nr = 0;
+    for(let k = Math.max(0, a - 3); k < a; k++) nl = Math.max(nl, colWhite[k]);
+    for(let k = b + 1; k <= Math.min(SW - 1, b + 3); k++) nr = Math.max(nr, colWhite[k]);
+    if(nl < 0.72 || nr < 0.72) continue;
+    // 세로 일관성: 구간 안 평균 비-흰 비율
+    let acc = 0;
+    for(let c = a; c <= b; c++) acc += 1 - colWhite[c];
+    if(acc / w < 0.68) continue;
+    if(!best || w > best.w) best = { a: a, b: b, w: w };
+  }
+  if(!best) return null;
+  // 좌우 가장자리: 경계에 걸친 반쯤 흰 열은 흰 비율만큼 잘라낸 뒤 안쪽 여유(SHAVE)를 더한다
+  const fL = best.a > 0 ? colWhite[best.a - 1] : 1;
+  const fR = best.b < SW - 1 ? colWhite[best.b + 1] : 1;
+  const edgeL = best.a > 0 ? (best.a - 1) + Math.min(1, fL) : best.a;
+  const edgeR = best.b < SW - 1 ? (best.b + 1) + Math.min(1, 1 - fR) : best.b + 1;
+  let left = edgeL / SW + SHORTS_SHAVE;
+  let right = edgeR / SW - SHORTS_SHAVE;
+
+  // 위/아래: 플레이어 가로 안쪽 68% 열에서 흰 행(유튜브 헤더·푸터 여백)이 이어지면 보수적으로 잘라낸다
+  const insetX = Math.max(1, Math.round(best.w * 0.16));
+  const xa = best.a + insetX, xb = best.b - insetX;
+  const cols2 = Math.max(1, xb - xa + 1);
+  const rowWhite = new Float32Array(SH);
+  for(let y = 0; y < SH; y++){
+    let c = 0;
+    for(let cxx = xa; cxx <= xb; cxx++) c += white[y * SW + cxx];
+    rowWhite[y] = c / cols2;
+  }
+  let top = 0, bottom = 1;
+  const maxBand = Math.round(SH * 0.24);
+  let tb = 0;
+  while(tb < SH && rowWhite[tb] >= 0.5) tb++;
+  if(tb >= SH) return null; // 프레임 전체가 흰색 — 영상이 아니다
+  // 경계 행은 흰 비율만큼만 잘라낸다 (반쯤 흰 행이 남아 흰 선이 새지 않도록 안쪽으로)
+  if(tb > 0 && tb <= maxBand && rowWhite[tb] < 0.35) top = (tb + rowWhite[tb]) / SH + SHORTS_SHAVE;
+  let bb = SH - 1;
+  while(bb >= 0 && rowWhite[bb] >= 0.5) bb--;
+  const bend = SH - 1 - bb;
+  if(bb >= 0 && bend > 0 && bend <= maxBand && rowWhite[bb] < 0.35) bottom = (bb + 1 - rowWhite[bb]) / SH - SHORTS_SHAVE;
+
+  if(!(right - left >= 0.08 && bottom - top >= 0.35)) return null;
+  return { left: left, right: right, top: top, bottom: bottom };
+}
+
+function sameShortsCrop(a, b){
+  if(!a || !b) return false;
+  return Math.abs(a.left - b.left) < 0.0035 && Math.abs(a.right - b.right) < 0.0035
+      && Math.abs(a.top - b.top) < 0.0035 && Math.abs(a.bottom - b.bottom) < 0.0035;
+}
+
+function updateShortsBounds(){
+  if(state.fit !== 'shorts') return;
+  const vw = videoEl.videoWidth || 0, vh = videoEl.videoHeight || 0;
+  if(!(vw > 0 && vh > 0) || videoEl.readyState < 2) return; // 메타데이터·첫 프레임 전
+  const now = (window.performance && performance.now) ? performance.now() : Date.now();
+  let b = null;
+  try { b = detectShortsCrop(); } catch(err){ b = null; shortsCrop.err = String((err && err.message) || err); }
+  let mode;
+  if(b){ mode = 'auto'; shortsCrop.okAt = now; }
+  else if(shortsCrop.mode === 'auto' && (now - shortsCrop.okAt) < 1800){ return; } // 순간 실패는 이전 감지 유지
+  else { b = fallbackShortsCrop(vw, vh); mode = 'fallback'; }
+  const prev = shortsCrop.bounds, prevMode = shortsCrop.mode, pvw = shortsCrop.vw, pvh = shortsCrop.vh;
+  shortsCrop.bounds = b; shortsCrop.mode = mode; shortsCrop.vw = vw; shortsCrop.vh = vh;
+  if(prevMode !== mode || pvw !== vw || pvh !== vh || !sameShortsCrop(prev, b)) applyFit();
+}
+
+function startShortsWatch(){
+  if(!shortsCrop.timer){
+    shortsCrop.timer = setInterval(() => {
+      if(state.fit !== 'shorts'){ stopShortsWatch(); return; }
+      updateShortsBounds();
+    }, SHORTS_DETECT_MS);
+  }
+  updateShortsBounds(); // 전환 즉시 1회 감지
+}
+function stopShortsWatch(){
+  if(shortsCrop.timer){ clearInterval(shortsCrop.timer); shortsCrop.timer = 0; }
+  shortsCrop.bounds = null; shortsCrop.mode = 'none'; shortsCrop.vw = 0; shortsCrop.vh = 0;
+}
+
+function applyFit(){
+  stage.classList.toggle('fit-cover', state.fit === 'cover');
+  stage.classList.toggle('fit-shorts', state.fit === 'shorts');
+  videoEl.style.transform = '';
+  videoEl.style.clipPath = '';
+  if(videoEl.style.webkitClipPath !== undefined) videoEl.style.webkitClipPath = '';
+  if(state.fit !== 'shorts') return;
+  const W = stage.clientWidth || window.innerWidth;
+  const H = stage.clientHeight || window.innerHeight;
+  const vw = videoEl.videoWidth || 0, vh = videoEl.videoHeight || 0;
+  if(!(W > 0 && H > 0 && vw > 0 && vh > 0)) return; // 메타데이터 전에는 원본 그대로
+  // object-fit: contain 으로 화면에 놓인 공유 프레임의 실제 사각형 (가운데 정렬)
+  const s0 = Math.min(W / vw, H / vh);
+  const cw0 = vw * s0, ch0 = vh * s0;
+  const ox0 = (W - cw0) / 2, oy0 = (H - ch0) / 2;
+  // 자동 감지된 실제 쇼츠 영역(프레임 대비 비율). 감지 실패(다크 모드 등)면 실측 폴백.
+  const crop = shortsCrop.bounds || fallbackShortsCrop(vw, vh);
+  const cl = (v) => Math.max(0, Math.min(1, v));
+  const x0 = ox0 + cl(crop.left) * cw0, x1 = ox0 + cl(crop.right) * cw0;
+  const y0 = oy0 + cl(crop.top) * ch0, y1 = oy0 + cl(crop.bottom) * ch0;
+  const cropW = x1 - x0, cropH = y1 - y0;
+  if(!(cropW > 1 && cropH > 1)) return;
+  // 잘라낸 영상이 화면에 꽉 차는 최대 확대 배율 (세로 화면이면 가로에 맞춤)
+  const k = Math.min(W / cropW, H / cropH);
+  // 잘라낼 영역의 중심을 화면 정중앙에 놓이도록 이동 (원점은 요소 중심 = 화면 중심)
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const dx = k * (W / 2 - cx), dy = k * (H / 2 - cy);
+  const il = Math.max(0, x0), ir = Math.max(0, W - x1), it = Math.max(0, y0), ib = Math.max(0, H - y1);
+  const rad = Math.max(2, Math.round(16 / k)); // 화면에서 16px로 보이게 스케일 역보정
+  const t = 'translate(' + dx.toFixed(2) + 'px,' + dy.toFixed(2) + 'px) scale(' + k.toFixed(4) + ')';
+  const c = 'inset(' + it.toFixed(2) + 'px ' + ir.toFixed(2) + 'px ' + ib.toFixed(2) + 'px ' + il.toFixed(2) + 'px round ' + rad + 'px)';
+  videoEl.style.transform = t;
+  videoEl.style.clipPath = c;
+  if(videoEl.style.webkitClipPath !== undefined) videoEl.style.webkitClipPath = c;
+}
+
+function syncFitUI(){
+  if(!btnFit) return;
+  const f = FITS.find(x => x.id === state.fit) || FITS[0];
+  if(btnFitLabel) btnFitLabel.textContent = f.label;
+  btnFit.classList.toggle('on', f.id !== 'contain');
+  const off = state.view === 'hide';
+  btnFit.disabled = off;
+  btnFit.setAttribute('aria-disabled', off ? 'true' : 'false');
+  btnFit.title = '영상 비율 맞춤 · ' + f.label + ' (클릭: 원본 → 채우기 → 쇼츠 확대)';
+}
+
+function setFit(id){
+  const f = FITS.find(x => x.id === id) || FITS[0];
+  const wasShorts = state.fit === 'shorts';
+  state.fit = f.id;
+  if(f.id === 'shorts') startShortsWatch();            // 전환 즉시 자동 감지(+필요 시 applyFit)
+  else if(wasShorts) stopShortsWatch();
+  applyFit();
+  syncFitUI();
+}
+
+function cycleFit(){
+  if(state.view === 'hide') return;
+  const i = FITS.findIndex(x => x.id === state.fit);
+  const next = FITS[(i + 1) % FITS.length];
+  setFit(next.id);
+  if(next.id === 'contain') toast('영상 비율 · 원본 (화면에 맞춰 전체 표시)', 2600);
+  else if(next.id === 'cover') toast('영상 비율 · 채우기 (화면을 가득 채우고 가장자리 잘라냄)', 2600);
+  else toast('쇼츠 확대 · 실제 세로 영상만 자동 감지해 정중앙에 크게 (좌우 흰 여백 잘라냄)', 3000);
+}
+
+/* ═════════════════ PWA — 설치(홈 화면에 추가) · Service Worker ═════════════════ */
+const pwa = { promptEvent: null, standalone: false, iosSafari: false, swReg: null };
+
+function isStandaloneMode(){
+  try { if(window.matchMedia('(display-mode: standalone)').matches) return true; } catch(err){}
+  return window.navigator.standalone === true; // iOS Safari 홈 화면 실행
+}
+function isIOSSafari(){
+  const ua = navigator.userAgent || '';
+  const iOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // iOS는 Safari 계열만 공유 메뉴에 '홈 화면에 추가'가 있다 (CriOS·FxiOS 등은 안내 대상에서 제외)
+  return iOS && !/CriOS|FxiOS|EdgiOS|OPiOS|YaBrowser|DuckDuckGo/.test(ua);
+}
+function setInstallVisible(on, label){
+  if(!btnInstall) return;
+  if(label && btnInstallLabel) btnInstallLabel.textContent = label;
+  btnInstall.hidden = !on;
+}
+function hideInstall(){ setInstallVisible(false); }
+
+function initPWA(){
+  pwa.standalone = isStandaloneMode();
+  pwa.iosSafari = isIOSSafari();
+
+  // 이미 홈 화면(standalone)에서 실행 중이면 설치 버튼은 숨긴다
+  if(pwa.standalone) hideInstall();
+  // iOS Safari에는 beforeinstallprompt가 없다 → 공유 메뉴 안내 버튼을 미리 보여준다
+  else if(pwa.iosSafari) setInstallVisible(true, '홈 화면에 추가');
+
+  // Android Chrome / 데스크톱 Chrome·Edge: 설치 프롬프트가 준비되면 버튼을 보여준다
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    pwa.promptEvent = e;
+    if(pwa.standalone || isStandaloneMode()) return;
+    setInstallVisible(true, '설치');
+  });
+  window.addEventListener('appinstalled', () => {
+    pwa.promptEvent = null;
+    pwa.standalone = true;
+    hideInstall();
+    toast('MusicViz가 홈 화면에 설치되었습니다');
+  });
+  try {
+    const mq = window.matchMedia('(display-mode: standalone)');
+    const onChange = () => { if(isStandaloneMode()){ pwa.standalone = true; hideInstall(); } };
+    if(mq.addEventListener) mq.addEventListener('change', onChange);
+    else if(mq.addListener) mq.addListener(onChange);
+  } catch(err){}
+
+  if(btnInstall){
+    btnInstall.addEventListener('click', async () => {
+      wake();
+      if(isStandaloneMode()){ hideInstall(); return; }
+      const ev = pwa.promptEvent;
+      if(ev){
+        pwa.promptEvent = null;
+        try {
+          await ev.prompt();
+          const choice = await ev.userChoice;
+          if(choice && choice.outcome === 'accepted') hideInstall();
+        } catch(err){}
+        return;
+      }
+      if(isIOSSafari()){
+        // iOS: 크리스프한 1-버블 인라인 토스트로 공유 메뉴 경로를 안내
+        toast('공유 버튼(□↑) → "홈 화면에 추가"', 6000);
+        return;
+      }
+      toast('주소창 오른쪽 설치 아이콘 또는 브라우저 메뉴의 "앱 설치"를 눌러 주세요', 4600);
+    });
+  }
+
+  // Service Worker — https / localhost에서만 등록한다.
+  // file:// 로컬 재생이나 LAN http에서는 아예 시도하지 않으므로 콘솔 오류가 0이다.
+  if('serviceWorker' in navigator){
+    const host = location.hostname;
+    const secure = location.protocol === 'https:' || host === 'localhost' || host === '127.0.0.1';
+    if(secure){
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        pwa.swReg = reg;
+      }).catch((err) => {
+        console.warn('[MusicViz] Service Worker registration failed:', (err && err.message) || err);
+      });
+    }
+  }
+}
+
+/* ── media / live sources ── */
+let fileUrl = null;
+let liveStopping = false;
+
+/* 파일 재생용 MediaElementSource 경로를 켜고 끈다.
+   탭 공유 중에는 끄어서 <video>로 들어온 탭 오디오가 스피커로 되돌아가지 않게 한다. */
+function setMediaElementRouting(on){
+  if(!audio.mediaSrc) return;
+  try {
+    if(on){
+      audio.mediaSrc.connect(audio.analyser);
+      audio.mediaSrc.connect(audio.ctx.destination);
+    } else {
+      audio.mediaSrc.disconnect();
+    }
+  } catch(err){}
+}
+
+function stopLive(){
+  if(liveStopping) return;
+  liveStopping = true;
+  try {
+    if(audio.liveNode){ try { audio.liveNode.disconnect(); } catch(err){} audio.liveNode = null; }
+    if(audio.liveStream){
+      try { audio.liveStream.getTracks().forEach(t => { try { t.stop(); } catch(err){} }); } catch(err){}
+      audio.liveStream = null;
+    }
+    if(videoEl.srcObject){
+      try { videoEl.pause(); } catch(err){}
+      try { videoEl.srcObject = null; } catch(err){}
+    }
+    state.hasVideo = false;
+  } finally {
+    liveStopping = false;
+  }
+  syncViewClasses();
+}
+function setupMediaGraph(){
+  if(!ensureAudio()) return;
+  if(!audio.mediaSrc){
+    try {
+      audio.mediaSrc = audio.ctx.createMediaElementSource(videoEl);
+    } catch(err){ audio.mediaSrc = null; }
+  }
+  setMediaElementRouting(true);
+}
+function stopMedia(){
+  try { videoEl.pause(); } catch(err){}
+  if(videoEl.srcObject){ try { videoEl.srcObject = null; } catch(err){} }
+  try { videoEl.removeAttribute('src'); videoEl.load(); } catch(err){}
+  if(fileUrl){ try { URL.revokeObjectURL(fileUrl); } catch(err){} fileUrl = null; }
+  state.hasVideo = false;
+  trackWrap.classList.remove('on');
+  seekEl.value = '0';
+  timeLabel.textContent = '0:00 / 0:00';
+  btnPlay.textContent = '▶';
+  syncViewClasses();
+}
+function loadFile(file){
+  if(!file) return;
+  const okType = (file.type && (file.type.indexOf('audio/') === 0 || file.type.indexOf('video/') === 0))
+    || /\.(mp3|wav|ogg|oga|m4a|flac|aac|opus|mp4|webm|mov|mkv|m4v|ogv)$/i.test(file.name);
+  if(!okType){ toast('오디오 또는 영상 파일(MP3 · MP4 등)을 선택해 주세요'); return; }
+  stopLive();
+  setupMediaGraph();
+  // 파일 재생은 WebAudio 그래프로 소리를 보내므로 <video> 음소거를 풀어야 소리가 들린다
+  try { videoEl.muted = false; videoEl.removeAttribute('muted'); } catch(err){}
+  if(fileUrl){ try { URL.revokeObjectURL(fileUrl); } catch(err){} }
+  fileUrl = URL.createObjectURL(file);
+  videoEl.src = fileUrl;
+  try { videoEl.load(); } catch(err){}
+  state.source = 'file';
+  syncSourceUI();
+  trackName.textContent = file.name.replace(/\.[^.]+$/, '');
+  trackWrap.classList.add('on');
+  state.hasVideo = false;
+  syncViewClasses();
+  if(audio.ctx){ const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {}); }
+  try {
+    const pr = videoEl.play();
+    if(pr && pr.catch) pr.catch(() => { btnPlay.textContent = '▶'; });
+  } catch(err){}
+  toast('재생 중 · ' + file.name + (state.view === 'hide' ? '  (영상 숨김)' : ''));
+}
+
+async function startMic(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    toast('이 브라우저는 마이크 입력을 지원하지 않습니다'); return;
+  }
+  if(!ensureAudio()){ toast('오디오 엔진을 초기화하지 못했습니다'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    if(state.source === 'file') stopMedia();
+    stopLive();
+    audio.liveStream = stream;
+    audio.liveNode = audio.ctx.createMediaStreamSource(stream);
+    audio.liveNode.connect(audio.analyser);
+    const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {});
+    state.source = 'mic';
+    syncSourceUI();
+    toast('마이크 입력에 반응합니다');
+  } catch(err){
+    const n = (err && err.name) || '오류';
+    if(n === 'NotAllowedError' || n === 'SecurityError') toast('마이크 권한이 거부되었습니다 — 주소창의 마이크 권한을 허용해 주세요');
+    else if(n === 'NotFoundError' || n === 'DevicesNotFoundError') toast('연결된 마이크를 찾지 못했습니다');
+    else toast('마이크를 열 수 없습니다 (' + n + ')');
+  }
+}
+
+function endShare(){
+  if(state.source !== 'tab') return;
+  stopLive();
+  state.source = 'idle';
+  syncSourceUI();
+  toast('화면/탭 공유가 종료되어 대기 상태로 돌아왔습니다');
+}
+
+async function startTab(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia){
+    toast('화면/탭 소리 공유는 데스크톱 Chrome · Edge에서 사용할 수 있습니다'); return;
+  }
+  if(!ensureAudio()){ toast('오디오 엔진을 초기화하지 못했습니다'); return; }
+  let stream = null;
+  try {
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, systemAudio: 'include' });
+    } catch(err1){
+      if(err1 && (err1.name === 'TypeError' || err1.name === 'OverconstrainedError')){
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      } else throw err1;
+    }
+    const at = stream.getAudioTracks();
+    const vt = stream.getVideoTracks();
+    if(!at || at.length === 0){
+      stream.getTracks().forEach(t => { try { t.stop(); } catch(err){} });
+      toast('공유 창에서 "탭 오디오 공유"를 켜야 소리를 잡습니다 — 소리가 없으면 이펙트가 반응하지 않습니다', 5200);
+      return;
+    }
+    if(state.source === 'file') stopMedia();
+    stopLive();
+    setMediaElementRouting(false); // 탭 오디오는 analyser로만 보낸다 (스피커 에코 방지)
+    audio.liveStream = stream;     // 오디오 + 비디오 트랙 모두 보관 — stopLive()가 전부 정지한다
+    audio.liveNode = audio.ctx.createMediaStreamSource(new MediaStream(at));
+    audio.liveNode.connect(audio.analyser);
+    const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {});
+    // 공유한 탭/화면의 영상 트랙을 <video>에 연결 — muted + playsInline이라 소리 에코가 없다
+    let videoAttached = false;
+    if(vt && vt.length){
+      try {
+        videoEl.muted = true;
+        videoEl.setAttribute('muted', '');
+        videoEl.playsInline = true;
+        videoEl.setAttribute('playsinline', '');
+        try { videoEl.pause(); } catch(err){}
+        videoEl.srcObject = new MediaStream(vt);
+        state.hasVideo = true;
+        videoAttached = true;
+      } catch(err){ state.hasVideo = false; }
+    }
+    state.source = 'tab';
+    syncSourceUI();
+    syncViewClasses();
+    setView('video'); // 공유 즉시 '영상 보기'로 전환해 공유 화면 위에 이펙트를 겹쳐 보여준다
+    if(videoAttached){
+      try { const pr = videoEl.play(); if(pr && pr.catch) pr.catch(() => {}); } catch(err){}
+      toast('화면/탭 소리에 반응합니다 — 공유한 영상 위에 이펙트가 겹쳐집니다');
+    } else {
+      toast('화면/탭 소리에 반응합니다 — 유튜브 탭 오디오를 그대로 시각화합니다');
+    }
+    const onShareEnd = () => endShare();
+    at[0].addEventListener('ended', onShareEnd);
+    if(vt && vt[0]) vt[0].addEventListener('ended', onShareEnd);
+  } catch(err){
+    if(stream){ try { stream.getTracks().forEach(t => t.stop()); } catch(e2){} }
+    const n = (err && err.name) || '오류';
+    if(n === 'NotAllowedError' || n === 'AbortError') toast('화면/탭 공유가 취소되었습니다');
+    else toast('화면/탭 소리를 열 수 없습니다 (' + n + ')');
+  }
+}
+
+function togglePlay(){
+  if(state.source !== 'file'){ toast('먼저 "파일 열기"로 음악이나 영상을 불러와 주세요'); return; }
+  if(videoEl.paused){
+    if(audio.ctx){ const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {}); }
+    try { const pr = videoEl.play(); if(pr && pr.catch) pr.catch(() => {}); } catch(err){}
+  } else {
+    try { videoEl.pause(); } catch(err){}
+  }
+}
+
+/* ═════════════════ Build UI & bind events ═════════════════ */
+function buildUI(){
+  MODES.forEach((m, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'fx' + (i === state.mode ? ' on' : '');
+    b.dataset.mode = m.id;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', i === state.mode ? 'true' : 'false');
+    b.innerHTML = '<i>' + m.num + '</i><span>' + m.name + '</span>';
+    b.addEventListener('click', () => { setMode(i, { silent: true }); wake(); });
+    fxStrip.appendChild(b);
+  });
+  PALETTES.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pal' + (i === state.pal ? ' on' : '');
+    b.title = p.name;
+    b.setAttribute('aria-label', '팔레트: ' + p.name);
+    b.innerHTML = '<i style="background:linear-gradient(135deg,' + p.c[0] + ',' + p.c[1] + ' 52%,' + p.c[2] + ')"></i>';
+    b.addEventListener('click', () => { setPalette(i); wake(); });
+    palRow.appendChild(b);
+  });
+  applyPaletteVars();
+  syncModeUI();
+  syncSourceUI();
+  syncViewClasses();
+  syncFitUI();
+  applyFit();
+  opacityWrap.classList.toggle('disabled', state.view === 'hide');
+}
+
+function bindEvents(){
+  // view mode
+  document.querySelectorAll('.modeSwitch button').forEach(b => {
+    b.addEventListener('click', () => { setView(b.dataset.view); wake(); });
+  });
+  // 영상 비율/맞춤 순환 (원본 → 채우기 → 쇼츠 확대)
+  if(btnFit) btnFit.addEventListener('click', () => { wake(); cycleFit(); });
+  // sources
+  document.querySelectorAll('.src').forEach(b => {
+    b.addEventListener('click', () => {
+      wake();
+      const src = b.dataset.src;
+      if(src === 'file'){ fileInput.value = ''; fileInput.click(); }
+      else if(src === 'demo'){
+        if(state.source === 'demo'){
+          // 같은 버튼을 다시 누르면 데모 비트 OFF → 조용한 대기 상태로
+          state.source = 'idle';
+          syncSourceUI();
+          toast('데모 비트 꺼짐 — 대기 상태 (파일 열기 · 마이크 · 화면/탭 소리로 시작)');
+        } else {
+          stopLive();
+          if(state.source === 'file') stopMedia();
+          state.source = 'demo';
+          syncSourceUI();
+          toast('데모 비트 — 내장 리듬 시각화 (무음)');
+        }
+      } else if(src === 'mic'){ startMic(); }
+      else if(src === 'tab'){ startTab(); }
+    });
+  });
+  fileInput.addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if(f) loadFile(f);
+  });
+
+  // sliders
+  sensEl.addEventListener('input', () => {
+    state.sens = parseFloat(sensEl.value) || 1;
+    sensVal.textContent = state.sens.toFixed(2) + '×';
+  });
+  opacityEl.addEventListener('input', () => {
+    state.opacity = parseFloat(opacityEl.value) || 0.6;
+    opacityVal.textContent = Math.round(state.opacity * 100) + '%';
+  });
+  [sensEl, opacityEl, seekEl].forEach(el => el.addEventListener('change', () => { try { el.blur(); } catch(err){} }));
+
+  seekEl.addEventListener('input', () => {
+    seeking = true;
+    const dur = videoEl.duration;
+    if(isFinite(dur) && dur > 0) videoEl.currentTime = (parseFloat(seekEl.value) / 1000) * dur;
+  });
+  const endSeek = () => { seeking = false; };
+  seekEl.addEventListener('change', endSeek);
+  seekEl.addEventListener('pointerup', endSeek);
+  seekEl.addEventListener('touchend', endSeek);
+
+  btnPlay.addEventListener('click', togglePlay);
+  videoEl.addEventListener('play', () => { btnPlay.textContent = '⏸'; });
+  videoEl.addEventListener('pause', () => { btnPlay.textContent = '▶'; });
+  videoEl.addEventListener('loadedmetadata', () => {
+    if(state.source === 'file') state.hasVideo = videoEl.videoWidth > 0 && videoEl.videoHeight > 0;
+    syncViewClasses();
+    applyFit();
+    updateTrackUI(true);
+  });
+  videoEl.addEventListener('loadeddata', () => { applyFit(); });
+  videoEl.addEventListener('resize', () => { applyFit(); if(state.fit === 'shorts') updateShortsBounds(); }); // 탭 공유 등으로 영상 크기가 잡힐 때
+  videoEl.addEventListener('ended', () => { btnPlay.textContent = '▶'; });
+  videoEl.addEventListener('click', () => { if(state.uiHidden) toggleUI(); });
+
+  // auto cycle
+  btnAuto.addEventListener('click', () => {
+    state.auto = !state.auto;
+    btnAuto.classList.toggle('on', state.auto);
+    autoT = 0;
+    wake();
+    toast(state.auto ? '자동 전환 켜짐 — 약 10초마다 다음 이펙트로 부드럽게 넘어갑니다' : '자동 전환 꺼짐');
+  });
+
+  btnHideUI.addEventListener('click', () => { toggleUI(); });
+
+  // wake on activity
+  ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => {
+    window.addEventListener(ev, wake, { passive: true });
+  });
+  stage.addEventListener('click', () => { if(state.uiHidden) toggleUI(); });
+
+  // keyboard
+  window.addEventListener('keydown', e => {
+    const tag = e.target && e.target.tagName;
+    if(tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const k = e.key;
+    if(k >= '1' && k <= '9'){ setMode(parseInt(k, 10) - 1); wake(); }
+    else if(k === '0'){ setMode(9); wake(); }
+    else if(k === 'ArrowRight'){ e.preventDefault(); setMode(state.mode + 1); wake(); }
+    else if(k === 'ArrowLeft'){ e.preventDefault(); setMode(state.mode - 1); wake(); }
+    else if(k === 'h' || k === 'H'){ e.preventDefault(); toggleUI(); }
+    else if(k === ' '){ e.preventDefault(); togglePlay(); }
+  });
+
+  // ── 좌우 스와이프로 이펙트 넘기기 — 스테이지 위 아무 곳(버튼·슬라이더·HUD 제외) ──
+  // 왼쪽으로 넘기면 다음(1→2→…→15→1), 오른쪽으로 넘기면 이전(1→15→…→1)
+  const swipe = { id: null, x: 0, y: 0, axis: 0, fired: false };
+  const SWIPE_MIN = 48;
+  const swipeBlocked = (t) => !!(t && t.closest && t.closest('#hud, button, input, select, textarea, a, label, .glass'));
+  stage.addEventListener('pointerdown', e => {
+    if(e.pointerType === 'mouse' && e.button !== 0) return;
+    if(swipeBlocked(e.target)) return;
+    swipe.id = e.pointerId; swipe.x = e.clientX; swipe.y = e.clientY; swipe.axis = 0; swipe.fired = false;
+  });
+  stage.addEventListener('pointermove', e => {
+    if(swipe.id !== e.pointerId || swipe.fired) return;
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if(swipe.axis === 0){
+      if(ax < 10 && ay < 10) return;
+      swipe.axis = ax > ay * 1.2 ? 1 : 2; // 가로 제스처만 스와이프로 판정
+    }
+    if(swipe.axis === 1 && ax >= SWIPE_MIN && ax > ay * 1.4){
+      swipe.fired = true;
+      swipeEffect(dx < 0 ? 1 : -1);
+    }
+  });
+  const endSwipe = e => { if(swipe.id === e.pointerId){ swipe.id = null; swipe.axis = 0; } };
+  stage.addEventListener('pointerup', endSwipe);
+  stage.addEventListener('pointercancel', endSwipe);
+
+  // drag & drop
+  ['dragenter', 'dragover'].forEach(ev => stage.addEventListener(ev, e => {
+    e.preventDefault(); stage.classList.add('dragging');
+  }));
+  ['dragleave', 'dragend'].forEach(ev => stage.addEventListener(ev, e => {
+    if(e.target === stage || ev === 'dragend') stage.classList.remove('dragging');
+  }));
+  stage.addEventListener('drop', e => {
+    e.preventDefault();
+    stage.classList.remove('dragging');
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if(f) loadFile(f);
+  });
+
+  // resume audio context on any gesture
+  const resumeCtx = () => {
+    if(audio.ctx && audio.ctx.state === 'suspended'){ const r = audio.ctx.resume(); if(r && r.catch) r.catch(() => {}); }
+  };
+  window.addEventListener('pointerdown', resumeCtx, { passive: true });
+  window.addEventListener('keydown', resumeCtx);
+
+  window.addEventListener('resize', () => { clearTrails(); if(toastEl.classList.contains('show')) positionToast(); applyFit(); });
+  // compile remaining shaders in the background so switching is instant
+  let ci = 0;
+  const warm = () => {
+    if(!gl) return;
+    if(ci === 0) ensureComposite();
+    if(ci < MODES.length){
+      const m = MODES[ci++];
+      if(!m.trail) ensureProgram(m);
+    }
+    if(ci < MODES.length) setTimeout(warm, 40);
+  };
+  setTimeout(warm, 350);
+}
+
+/* ═════════════════ Boot ═════════════════ */
+function initGL(){
+  if(!gl) return false;
+  vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  texSpec = makeDataTex(NB, 1);
+  texWave = makeDataTex(256, 1);
+  specData = new Uint8Array(NB * 4);
+  waveData = new Uint8Array(256 * 4);
+  for(let i = 0; i < NB; i++) specData[i * 4 + 3] = 255;
+  for(let j = 0; j < 256; j++){ waveData[j * 4] = 128; waveData[j * 4 + 1] = 128; waveData[j * 4 + 2] = 128; waveData[j * 4 + 3] = 255; }
+  ensureComposite();
+  return true;
+}
+
+function boot(){
+  buildUI();
+  bindEvents();
+  initPWA();
+  const ok = initGL();
+  if(!ok){
+    toast('이 브라우저는 WebGL2를 지원하지 않아 이펙트를 표시할 수 없습니다', 9000);
+    return;
+  }
+  resize();
+  requestAnimationFrame(raf);
+}
+
+/* debug / verification hooks */
+window.__mv = {
+  state, MODES, PALETTES,
+  FITS, setFit, applyFit, cycleFit,
+  shortsCrop, detectShortsCrop, swipeEffect,
+  pwa, isStandaloneMode, isIOSSafari,
+  setMode(i){ setMode(i, { silent: true }); },
+  setModeId(id){ const idx = MODES.findIndex(m => m.id === id); if(idx >= 0) setMode(idx, { silent: true }); },
+  setPalette(i){ setPalette(i); },
+  setView(v){ setView(v); },
+  stopLive, endShare,
+  videoEl,
+  pause(){ paused = true; },
+  resume(){ paused = false; },
+  step(n, dt){
+    const d = dt || 1 / 60;
+    for(let i = 0; i < (n || 1); i++){ advance(d, true); draw(); }
+  },
+  sim(n, dt){
+    const d = dt || 1 / 60;
+    for(let i = 0; i < (n || 1); i++) advance(d, true);
+  },
+  tick(dt, n){
+    const d = dt || 1 / 60;
+    for(let i = 0; i < (n || 1); i++) advance(d, false);
+  },
+  draw(){ draw(); },
+  compileAll(){
+    const errs = [];
+    for(const m of MODES){
+      const P = ensureProgram(m);
+      if(P.err) errs.push(m.id + ': ' + P.err);
+    }
+    ensureComposite();
+    if(compP && compP.err) errs.push('composite: ' + compP.err);
+    return errs;
+  },
+  telemetry(){
+    return { T, demoTime, bass, mid, treble, kick, energy, vuL, vuR, warpPhase, mode: MODES[state.mode].id, view: state.view, source: state.source, hasVideo: state.hasVideo,
+      vals: Array.from(val).map(v => +v.toFixed(2)), waves: Array.from(waveSamples).filter((_, i) => i % 16 === 0).map(v => +v.toFixed(2)) };
+  },
+  toast
+};
+
+boot();
+})();
+
+</script>
+</body>
+</html>
